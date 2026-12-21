@@ -25,7 +25,8 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
-import type { V2Run } from '../ble/v2';
+import type { SignalRun, V2Run } from '../ble/v2';
+import { BeepPattern, CAP2_START_SIGNAL, SOUND_MS_PER_M } from '../ble/v2constants';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
@@ -68,7 +69,13 @@ export default function TimerScreen() {
    *  was not written must not be silent because the trace is. The same split,
    *  and the same words, as Modes. */
   const [note, setNote] = useState<string | null>(null);
-  const { devMode } = useSettings();
+  const { devMode, startSignal, soundDistanceM } = useSettings();
+  // START-SIGNAL MODE: only when the setting is on AND the start gate says it can
+  // (rev 3 board on g2 firmware). Otherwise this screen is exactly the plain Timer.
+  const signalMode = startSignal && ((v2.hw[1]?.caps2 ?? 0) & CAP2_START_SIGNAL) !== 0;
+  /** Which kind of run the result on screen came from. */
+  const [lastKind, setLastKind] = useState<'gate' | 'signal'>('gate');
+  const signalSavedRef = useRef<SignalRun | null>(null);
   const layout = useLayout();
   const { wide } = layout;
   // FITTED to the column it sits in, the same size Modes uses; phones keep the
@@ -141,6 +148,7 @@ export default function TimerScreen() {
     const run = v2.lastRun;
     if (!run || savedRef.current === run) return;
     savedRef.current = run;
+    setLastKind('gate');
     if (!run.synced) {
       setDbg('gates not time-synced — result withheld (not saved)');
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
@@ -189,18 +197,98 @@ export default function TimerScreen() {
       });
   }, [v2.lastRun, roster]);
 
+  // Start-signal run: the live clock starts when the go is reported (the final
+  // time is the gates', from the go tone plus the sound-travel compensation).
+  useEffect(() => {
+    if (v2.signalState !== 'running') return undefined;
+    t0Ref.current = nowMs();
+    setLiveMs(0);
+    const id = setInterval(() => setLiveMs(Math.max(0, nowMs() - t0Ref.current)), 33);
+    return () => clearInterval(id);
+  }, [v2.signalState]);
+
+  // Save a start-signal run as mode 2 — the existing "Reaction" mode History and
+  // the charts already know: split1 = go -> start gate (reaction + first leg,
+  // compensated), split2 = start gate -> finish gate, total = go -> finish.
+  // The compensation is in the times, not in reaction_offset_ms, and is recorded
+  // in raw_json so it can be re-derived.
+  useEffect(() => {
+    const run = v2.lastSignalRun;
+    if (!run || signalSavedRef.current === run) return;
+    signalSavedRef.current = run;
+    setLastKind('signal');
+    if (!run.synced) {
+      setDbg('gates not time-synced — result withheld (not saved)');
+      setNote('The two gates were not in sync for that rep, so its time was not saved.');
+      return;
+    }
+    const who = currentAthleteRef.current;
+    const dr = drillRef.current;
+    setFinishedTags({ name: who?.display_name ?? '', drill: dr?.name ?? '' });
+    saveRun({
+      mode: 2,
+      totalMs: run.totalMs,
+      split1Ms: run.split1Ms ?? 0,
+      split2Ms: run.split2Ms ?? 0,
+      reactionOffsetMs: 0,
+      rawJson: JSON.stringify({
+        engine: 'start-signal',
+        startSource: 'buzzer',
+        goUs: run.goUs,
+        gate1Us: run.gate1Us,
+        finishUs: run.finishUs,
+        soundCompMs: run.soundCompMs,
+        synced: run.synced,
+      }),
+      status: 'valid',
+      athleteId: who?.id ?? null,
+      drillId: dr?.id ?? null,
+    })
+      .then((runId) => {
+        setDbg(`saved ${fmt(run.totalMs, 3)}s ✓ (start signal)`);
+        v2.beep(BeepPattern.Finish);
+        roster.completeRun();
+        pendingRef.current.offerRun({
+          runId,
+          totalMs: run.totalMs,
+          athleteName: who?.display_name ?? null,
+          drillName: dr?.name ?? null,
+          standalone: false,
+          savedAt: Date.now(),
+        });
+      })
+      .catch((e) => {
+        setDbg(`SAVE FAILED: ${String(e)}`);
+        setNote(
+          'That rep was timed but could not be saved to history. The time above is correct — ' +
+            'write it down before running another.',
+        );
+      });
+  }, [v2.lastSignalRun, v2, roster]);
+
   // Keep awake while armed or running.
   useEffect(() => {
-    const busy = v2.engineState === 'armed' || v2.engineState === 'running';
+    const busy =
+      v2.engineState === 'armed' ||
+      v2.engineState === 'running' ||
+      v2.signalState !== 'idle';
     if (busy) activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {});
     else deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
-  }, [v2.engineState]);
+  }, [v2.engineState, v2.signalState]);
 
   const connected = gate.status === 'connected';
-  const armed = v2.engineState === 'armed';
-  const isRunning = v2.engineState === 'running';
-  const showResult = !!v2.lastRun && v2.lastRun.synced && v2.engineState === 'idle' && !isRunning;
+  const sigWaiting = v2.signalState === 'waiting';
+  const sigRunning = v2.signalState === 'running';
+  const armed = v2.engineState === 'armed' || sigWaiting;
+  const isRunning = v2.engineState === 'running' || sigRunning;
+  const idleNow = v2.engineState === 'idle' && v2.signalState === 'idle';
+  const showResult =
+    lastKind === 'gate' && !!v2.lastRun && v2.lastRun.synced && idleNow;
   const result = showResult ? v2.lastRun : null;
+  const sigResult =
+    lastKind === 'signal' && v2.lastSignalRun && v2.lastSignalRun.synced && idleNow
+      ? v2.lastSignalRun
+      : null;
 
   const doArm = useCallback(() => {
     setNote(null);
@@ -209,17 +297,23 @@ export default function TimerScreen() {
     setLiveMs(0); // clear the live counter's last frame — no ghost number while armed
     // The next rep is starting, so the previous run settles — kept, not deleted.
     pending.settleForNextRep();
-    v2.arm();
-  }, [v2, pending]);
+    if (signalMode) v2.startSignal(soundDistanceM * SOUND_MS_PER_M);
+    else v2.arm();
+  }, [v2, pending, signalMode, soundDistanceM]);
 
   // Cancel lands on idle with no result, where the timer falls back to liveMs —
   // zero it too, or a cancelled run leaves the same stale frame on screen.
   const doCancel = useCallback(() => {
     setLiveMs(0);
+    if (v2.signalState !== 'idle') v2.cancelSignal();
     v2.resetEngine();
   }, [v2]);
 
-  const big = result ? fmt(result.splitMs, 3) : fmt(liveMs, isRunning ? 2 : 3);
+  const big = result
+    ? fmt(result.splitMs, 3)
+    : sigResult
+      ? fmt(sigResult.totalMs, 3)
+      : fmt(liveMs, isRunning ? 2 : 3);
   const finishedTagStr = finishedTags ? formatTags(finishedTags.name, finishedTags.drill) : '';
 
   // The arrangement is TimerFrame's, shared with the coach's Timer so the two
@@ -257,11 +351,25 @@ export default function TimerScreen() {
 
   const stage = (
     <>
-      {armed ? <Text style={styles.phase}>Armed — run through the start gate</Text> : null}
-      {isRunning ? <Text style={styles.phase}>Running…</Text> : null}
+      {armed ? (
+        <Text style={styles.phase}>{sigWaiting ? 'Set…' : 'Armed — run through the start gate'}</Text>
+      ) : null}
+      {isRunning ? <Text style={styles.phase}>{sigRunning ? 'Go!' : 'Running…'}</Text> : null}
       <Text style={[styles.timer, readout, result ? styles.timerDone : null]}>{big}</Text>
       <Text style={styles.unit}>seconds</Text>
-      {result && finishedTagStr ? <Text style={styles.resultTags}>{finishedTagStr}</Text> : null}
+      {(result || sigResult) && finishedTagStr ? <Text style={styles.resultTags}>{finishedTagStr}</Text> : null}
+
+      {sigResult ? (
+        <View style={styles.splits}>
+          {sigResult.split1Ms != null ? (
+            <Split label="Go → Gate 1" ms={sigResult.split1Ms} />
+          ) : null}
+          {sigResult.split2Ms != null ? (
+            <Split label="Gate 1 → Gate 2" ms={sigResult.split2Ms} />
+          ) : null}
+          <Split label="Go → Gate 2" ms={sigResult.totalMs} strong />
+        </View>
+      ) : null}
 
       {result ? (
         <View style={styles.splits}>
@@ -269,10 +377,16 @@ export default function TimerScreen() {
         </View>
       ) : null}
 
-      {result ? (
+      {result || sigResult ? (
         <Pressable
           onPress={() =>
-            shareText(runShareLine(finishedTags?.name, finishedTags?.drill, result.splitMs))
+            shareText(
+              runShareLine(
+                finishedTags?.name,
+                finishedTags?.drill,
+                result ? result.splitMs : (sigResult as SignalRun).totalMs,
+              ),
+            )
           }
           style={({ pressed }) => [styles.shareBtn, pressed && styles.dim]}
         >
@@ -281,7 +395,11 @@ export default function TimerScreen() {
       ) : null}
 
       <Text style={[styles.hint, wide && styles.hintWide]}>
-        {hintFor(connected, v2.phase, v2.engineState, !!result, devMode)}
+        {sigWaiting
+          ? 'Listen for the go beep.'
+          : sigRunning
+            ? 'Running — cross the finish gate.'
+            : hintFor(connected, v2.phase, v2.engineState, !!(result || sigResult), devMode, signalMode)}
       </Text>
       {note ? <Text style={styles.noteBad}>{note}</Text> : null}
       {/* "saved 1.234s ✓" was the visible confirmation once. The DiscardBar above
@@ -295,7 +413,7 @@ export default function TimerScreen() {
     <View style={styles.controls}>
       {!armed && !isRunning ? (
         <Btn
-          label={result ? 'Run again' : 'Arm gate'}
+          label={result || sigResult ? 'Run again' : signalMode ? 'Start signal' : 'Arm gate'}
           onPress={doArm}
           disabled={!v2.ready}
           kind="go"
@@ -326,6 +444,7 @@ function hintFor(
   engineState: string,
   hasResult: boolean,
   devMode: boolean,
+  signalMode = false,
 ): string {
   if (!connected) return 'Not connected — tap Connect above.';
   // The Lab is the recovery tool for a stranded gate, and it is dev-only; a
@@ -338,7 +457,9 @@ function hintFor(
   if (engineState === 'armed') return 'Run through Gate 1 to start the clock.';
   if (engineState === 'running') return 'Running — cross the finish gate.';
   if (hasResult) return 'Saved — tap Run again for the next rep.';
-  return 'Tap Arm gate when the athlete is ready.';
+  return signalMode
+    ? 'Tap Start signal with the athlete set. The gate beeps set, then go.'
+    : 'Tap Arm gate when the athlete is ready.';
 }
 
 /**
