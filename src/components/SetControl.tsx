@@ -30,7 +30,9 @@ import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
 import { scanForGatesWithData, stopScan } from '../ble/bleClient';
 import { parseAdvSet } from '../ble/v2';
+import { CAP2_BATTERY } from '../ble/v2constants';
 import {
+  CAUTION,
   INTERACTIVE,
   INTERACTIVE_STRONG,
   LIVE,
@@ -57,6 +59,15 @@ export function SetControl({
   const [open, setOpen] = useState(false);
   const connected = gate.status === 'connected';
   const currentSet = v2.gates.find((g) => g.setNumber > 0)?.setNumber ?? null;
+  // BATTERY ONLY WHERE A GATE SENSES ONE. A v2 board, or any gate on older
+  // firmware, has no entry — so a pair without battery sense renders exactly what
+  // it always did: no "--%", no empty slot, no extra line.
+  const batteries = connected
+    ? Object.entries(v2.hw)
+        .filter(([, h]) => (h.caps2 & CAP2_BATTERY) !== 0 && h.batteryPct != null)
+        .map(([id, h]) => ({ id: Number(id), pct: h.batteryPct as number, low: h.lowBattery }))
+        .sort((a, b) => a.id - b.id)
+    : [];
 
   // Verbatim from ConnChip, including which states count as busy and which show
   // Disconnect rather than Connect.
@@ -89,7 +100,7 @@ export function SetControl({
     [gate],
   );
 
-  return (
+  const row = (
     <View style={styles.wrap}>
       {showSet ? (
         connected && currentSet ? (
@@ -149,6 +160,25 @@ export function SetControl({
         onClose={() => setOpen(false)}
         onPick={onPick}
       />
+    </View>
+  );
+  if (!batteries.length) return row;
+  return (
+    <View>
+      {row}
+      <Text
+        style={styles.batteryLine}
+        numberOfLines={1}
+        accessibilityLabel={batteries
+          .map((b) => `Gate ${b.id} battery ${b.pct} percent${b.low ? ', low' : ''}`)
+          .join(', ')}
+      >
+        {batteries.map((b, i) => (
+          <Text key={b.id} style={b.low ? styles.batteryLow : undefined}>
+            {i ? '  ·  ' : ''}Gate {b.id} {b.pct}%{b.low ? ' low' : ''}
+          </Text>
+        ))}
+      </Text>
     </View>
   );
 }
@@ -327,6 +357,11 @@ const styles = StyleSheet.create({
   dotOff: { backgroundColor: '#64748b' },
   status: { color: '#94a3b8', fontSize: 12, flexShrink: 1 },
   detail: { color: '#64748b', fontSize: 11 },
+  // Under the row, not in it: the row is full on a phone (badge, status, two 48pt
+  // actions), and this line exists only for v3 gates, so the layout of every
+  // other pair is untouched.
+  batteryLine: { color: '#64748b', fontSize: 11, marginTop: -4, paddingBottom: 2 },
+  batteryLow: { color: CAUTION, fontWeight: '700' },
   spacer: { flex: 1 },
   // 48pt: a mid-rep control, pressed one-handed outdoors and sometimes gloved.
   // A BOX RATHER THAN SLOP, for the same reason as History's corner exits: this row
