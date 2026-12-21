@@ -18,6 +18,8 @@ import {
   CAP_HAS_BUTTONS,
   CAP_BUZZER_WIRED,
   CAP_TIME_SYNCED,
+  BUZZER_FLAG_START_SIGNAL,
+  GI_LOW_BATT,
   V2Cmd,
 } from './v2constants';
 
@@ -54,6 +56,20 @@ export type V2Caps = {
   rebootPending: boolean;
 };
 
+/** g2 firmware's per-gate hardware facts. null on every older firmware — the app
+ *  shows nothing it does not have a capability for. */
+export type GateHw = {
+  hwRev: number;
+  caps2: number;
+  /** 0–100, or null when the gate does not sense its battery. */
+  batteryPct: number | null;
+  /** cell millivolts, or null. */
+  batteryMv: number | null;
+  lowBattery: boolean;
+  flags: number;
+  fwVer: number;
+};
+
 export type V2Frame =
   | { kind: 'beam'; edge: 'break' | 'clear'; gateId: number; micros: number; flags: number }
   | { kind: 'buzzer'; gateId: number; micros: number; flags: number }
@@ -68,7 +84,11 @@ export type V2Frame =
       queueDepth: number;
       fwVer: number;
       caps: V2Caps;
-    };
+      /** g2 tail ([8] hw_rev, [9] caps2, [10] flags), or null on an 8-byte frame —
+       *  older firmware, or an a3 bridge that relayed only the first 8 bytes. */
+      ext: { hwRev: number; caps2: number; flags: number } | null;
+    }
+  | { kind: 'gateInfo'; gateId: number; hw: GateHw };
 
 function parseCaps(c: number): V2Caps {
   return {
@@ -121,6 +141,24 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
         queueDepth: b[5],
         fwVer: b[6],
         caps: parseCaps(b[7]),
+        ext: b.length >= 11 ? { hwRev: b[8], caps2: b[9], flags: b[10] } : null,
+      };
+    case V2Link.GateInfo:
+      // [0] 0x22 [1] ver [2] gate_id [3] hw_rev [4] caps2 [5] battery % [6..7] mV
+      // [8] flags [9] fw_ver. Version 1 is 10 bytes; a later version may append.
+      if (b.length < 10 || b[1] < 1) return null;
+      return {
+        kind: 'gateInfo',
+        gateId: b[2],
+        hw: {
+          hwRev: b[3],
+          caps2: b[4],
+          batteryPct: b[5] === 0xff ? null : Math.min(100, b[5]),
+          batteryMv: u16(b, 6) || null,
+          lowBattery: (b[8] & GI_LOW_BATT) !== 0,
+          flags: b[8],
+          fwVer: b[9],
+        },
       };
     default:
       return null; // v1 frame or reserved/unknown — not ours
@@ -195,6 +233,27 @@ export function buildSetParam(
 export const PARAM_SET_NUMBER = 0x0009;
 /** param_id 0: restore ALL params to defaults, clearing NVS (Set 1 on next boot). */
 export const PARAM_RESTORE_DEFAULTS = 0x0000;
+
+/** param_id (g2): feedback beeps on/off (the start signal always sounds). */
+export const PARAM_BUZZER_ENABLE = 0x000a;
+
+/** ARM (0x38, g2) — bridge-only: the app's timing session is armed or not. */
+export function buildArm(armed: boolean): Uint8Array {
+  return new Uint8Array([V2Cmd.Arm, armed ? 1 : 0]);
+}
+
+/** BEEP (0x39, g2) — play a pattern on target gate(s). */
+export function buildBeep(target: number, pattern: number): Uint8Array {
+  return new Uint8Array([V2Cmd.Beep, target & 0xff, pattern & 0xff]);
+}
+
+/** START_SIGNAL (0x3A, g2) — "set", a random wait in [minMs, maxMs], "go".
+ *  maxMs 0 cancels a pending one. */
+export function buildStartSignal(target: number, minMs: number, maxMs: number): Uint8Array {
+  const a = minMs & 0xffff;
+  const b = maxMs & 0xffff;
+  return new Uint8Array([V2Cmd.StartSignal, target & 0xff, a & 0xff, a >>> 8, b & 0xff, b >>> 8]);
+}
 
 /** CLEAR_QUEUE (0x33) — target gate(s) empty the RAM event ring (session start). */
 export function buildClearQueue(target: number): Uint8Array {
@@ -419,5 +478,107 @@ export class StandaloneObserver {
       return run;
     }
     return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Start-signal run (g2, rev 3 start gate) — pure, no React/BLE dependency
+// ---------------------------------------------------------------------------
+
+export type SignalRun = {
+  goUs: number;
+  /** start-gate break, or null if the athlete never broke the start gate */
+  gate1Us: number | null;
+  finishUs: number;
+  /** sound-travel compensation subtracted from the go instant, ms */
+  soundCompMs: number;
+  /** go -> start gate, compensated (reaction + first leg), ms; null if no gate-1 break */
+  split1Ms: number | null;
+  /** start gate -> finish gate, ms; null if no gate-1 break */
+  split2Ms: number | null;
+  /** go -> finish, compensated, ms */
+  totalMs: number;
+  synced: boolean;
+};
+
+export type SignalState = 'idle' | 'waiting' | 'running';
+
+/**
+ * The clock starts at the GO TONE, not at a beam. The start gate stamps
+ * BUZZER_FIRED (flags bit0) in the shared clock at the instant the go tone
+ * begins; the athlete hears it `distance / 343 m/s` later, so that much is added
+ * to the go instant before anything is subtracted from it. A start-gate break
+ * gives the first split; the finish-gate break ends the run. A start-gate break
+ * BEFORE the go is ignored here — false-start handling is the screen's call.
+ */
+export class StartSignalEngine {
+  state: SignalState = 'idle';
+  startGateId: number;
+  finishGateId: number;
+  soundCompMs = 0;
+  private synced = new Map<number, boolean>();
+  private goUs = 0;
+  private gate1Us: number | null = null;
+
+  constructor(startGateId = 1, finishGateId = 2) {
+    this.startGateId = startGateId;
+    this.finishGateId = finishGateId;
+  }
+
+  arm(soundCompMs: number): void {
+    this.soundCompMs = Math.max(0, soundCompMs);
+    this.state = 'waiting';
+    this.gate1Us = null;
+  }
+
+  reset(): void {
+    this.state = 'idle';
+    this.gate1Us = null;
+  }
+
+  setSynced(gateId: number, synced: boolean): void {
+    this.synced.set(gateId, synced);
+  }
+
+  get goMicros(): number {
+    return this.goUs;
+  }
+
+  /** Feed every parsed frame. Returns a completed run when this frame finished one. */
+  ingest(frame: V2Frame): SignalRun | null {
+    if (frame.kind === 'status') {
+      this.setSynced(frame.gateId, frame.caps.timeSynced);
+      return null;
+    }
+    if (frame.kind === 'buzzer') {
+      if (this.state === 'waiting' && (frame.flags & BUZZER_FLAG_START_SIGNAL) !== 0) {
+        this.goUs = frame.micros;
+        this.state = 'running';
+      }
+      return null;
+    }
+    if (frame.kind !== 'beam' || frame.edge !== 'break' || this.state !== 'running') return null;
+    if (frame.gateId === this.startGateId) {
+      if (this.gate1Us === null) this.gate1Us = frame.micros;
+      return null;
+    }
+    if (frame.gateId !== this.finishGateId) return null;
+    const compUs = Math.round(this.soundCompMs * 1000);
+    const heardUs = (this.goUs + compUs) >>> 0;
+    const totalMs = Math.max(0, Math.round(sdiff32(frame.micros, heardUs) / 1000));
+    const g1 = this.gate1Us;
+    const run: SignalRun = {
+      goUs: this.goUs,
+      gate1Us: g1,
+      finishUs: frame.micros,
+      soundCompMs: this.soundCompMs,
+      split1Ms: g1 === null ? null : Math.max(0, Math.round(sdiff32(g1, heardUs) / 1000)),
+      split2Ms: g1 === null ? null : Math.max(0, Math.round(sdiff32(frame.micros, g1) / 1000)),
+      totalMs,
+      synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(this.finishGateId) ?? false),
+    };
+    this.state = 'idle';
+    this.gate1Us = null;
+    return run;
   }
 }

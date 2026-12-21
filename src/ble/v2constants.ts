@@ -23,6 +23,9 @@ export enum V2Evt {
 export enum V2Link {
   Heartbeat = 0x20,
   TimeSync = 0x21, // gate↔gate only, never relayed to the app
+  /** g2 firmware: per-gate hardware revision, caps2, battery and flags. Sent
+   *  gate↔gate every 2 s and relayed to the app. Older firmware never sends it. */
+  GateInfo = 0x22,
 }
 
 /** Commands (phone → bridge; targeted ones relayed gate→gate), 0x30–0x3F. */
@@ -37,6 +40,14 @@ export enum V2Cmd {
   /** RUN_HINT — display-only: tells the gate a run is armed/disarmed so its OLED
    *  can mirror a live run. The gate derives NO timing/validity from it. */
   RunHint = 0x37,
+  /** g2: the app's timing session is armed (1) or not (0). Bridge-only. Drives the
+   *  gates' TF-Luna power saving; an app that never sends it keeps them at 250 Hz. */
+  Arm = 0x38,
+  /** g2: play a feedback pattern on target gate(s) (rev 3 boards). */
+  Beep = 0x39,
+  /** g2: "set ... go" with a random delay; the gate emits BUZZER_FIRED (flags
+   *  bit0) at the go tone. */
+  StartSignal = 0x3a,
 }
 
 /** Replies (gate → phone), 0x40–0x4F. */
@@ -56,3 +67,34 @@ export const CAP_BUZZER_WIRED = 0x04;
 export const CAP_TIME_SYNCED = 0x08;
 
 export const BATTERY_NOT_SENSED = 0xff;
+
+/** caps2 — g2's capability byte (STATUS_REPLY[9], GATE_INFO[4]). Absent on older
+ *  firmware, which the app reads as "no capabilities". */
+export const CAP2_BATTERY = 0x01;
+export const CAP2_BUZZER = 0x02;
+export const CAP2_LUNA_LOWPOWER = 0x04;
+export const CAP2_START_SIGNAL = 0x08;
+export const CAP2_ARM = 0x10;
+
+/** GATE_INFO / STATUS_REPLY[10] flags. */
+export const GI_LOW_BATT = 0x01;
+export const GI_PHONE = 0x02;
+export const GI_APP_ARMED = 0x04;
+export const GI_LEGACY_APP = 0x08;
+export const GI_SA_ACTIVE = 0x10;
+export const GI_LUNA_LOW = 0x20;
+export const GI_BUZZER_ON = 0x40;
+
+/** BUZZER_FIRED flags bit0: this was the "go" of a start signal. */
+export const BUZZER_FLAG_START_SIGNAL = 0x01;
+
+/** BEEP patterns. */
+export enum BeepPattern {
+  Armed = 1,
+  Finish = 2,
+  Error = 3,
+  Chirp = 4,
+}
+
+/** Speed of sound: 1 / 343 m/s = 2.915 ms per metre of distance from the buzzer. */
+export const SOUND_MS_PER_M = 2.915;
