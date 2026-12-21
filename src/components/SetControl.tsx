@@ -127,6 +127,7 @@ export function SetControl({
       />
       <Text style={styles.status} numberOfLines={1}>
         {statusLabel}
+        {v2.armPending ? <Text style={styles.detail}> · starting sensors…</Text> : null}
         {detail ? <Text style={styles.detail}>{detail}</Text> : null}
       </Text>
 

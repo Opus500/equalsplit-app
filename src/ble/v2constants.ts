@@ -84,6 +84,8 @@ export const GI_LEGACY_APP = 0x08;
 export const GI_SA_ACTIVE = 0x10;
 export const GI_LUNA_LOW = 0x20;
 export const GI_BUZZER_ON = 0x40;
+/** Leaving power saving, not yet confirmed back at 250 Hz. A rep waits for it. */
+export const GI_LUNA_WAKING = 0x80;
 
 /** BUZZER_FIRED flags bit0: this was the "go" of a start signal. */
 export const BUZZER_FLAG_START_SIGNAL = 0x01;

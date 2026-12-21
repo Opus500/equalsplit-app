@@ -68,7 +68,15 @@ import {
   type RestRepState,
   emptyDiag,
 } from './repeats';
-import { BATTERY_NOT_SENSED, GATE_ID_ALL, GI_BUZZER_ON, GI_LOW_BATT } from './v2constants';
+import {
+  BATTERY_NOT_SENSED,
+  CAP2_LUNA_LOWPOWER,
+  GATE_ID_ALL,
+  GI_BUZZER_ON,
+  GI_LOW_BATT,
+  GI_LUNA_LOW,
+  GI_LUNA_WAKING,
+} from './v2constants';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
 import type { LastResult } from './events';
@@ -197,10 +205,10 @@ export type V2ContextValue = {
   /** g2 firmware's hardware facts per gate id. A gate with older firmware has no
    *  entry, and nothing that depends on one is rendered for it. */
   hw: Record<number, GateHw>;
-  /** Tell the gates whether a timing screen is in front of the coach. ARM keeps
-   *  their TF-Luna at 250 Hz; without it g2 gates drop to power saving when idle.
-   *  An app that never calls this (any build before g2) keeps them at 250 Hz. */
-  setTimingVisible: (visible: boolean) => void;
+  /** A rep has been started and is waiting for the gates' sensors to confirm
+   *  250 Hz (g2 power saving) before its engine arms. Usually a fraction of a
+   *  second; shown in the gate header so a tap that seems to do nothing says why. */
+  armPending: boolean;
   /** Start-signal run (rev 3 start gate): "set", random wait, "go". */
   signalState: SignalState;
   lastSignalRun: SignalRun | null;
@@ -260,7 +268,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [hw, setHw] = useState<Record<number, GateHw>>({});
   const [signalState, setSignalState] = useState<SignalState>('idle');
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
-  const [timingVisible, setTimingVisible] = useState(false);
+  const [armPending, setArmPending] = useState(false);
 
   // Live mirrors (refs) so the async bring-up reads current values, not stale.
   const discoveredRef = useRef<Record<string, number>>({}); // mac -> lastSeenMs
@@ -1043,27 +1051,109 @@ export function V2Provider({ children }: { children: ReactNode }) {
   }, [sendFrame, waitFor, pushLog, rebuildGates]);
 
   // ---- g2: ARM session ---------------------------------------------------
-  // Armed while a timing screen is in front of the coach and the session is
-  // ready; refreshed every 30 s because the gate expires an un-refreshed ARM
-  // after 90 s (an app killed mid-session must not hold the sensors at 250 Hz).
-  // The FIRST message on a ready session is sent even when not armed: it is how a
-  // g2 gate learns this app speaks ARM at all. Until then it assumes an app that
-  // arms only on the phone and keeps 250 Hz.
+  // ARMED FROM THE MOMENT A REP IS STARTED UNTIL IT ENDS — any engine armed or
+  // running, or a start waiting on the sensors. An open timing screen with nothing
+  // started is NOT armed, and the gates may sit in power saving under it. Every
+  // engine counts, so no mode can be forgotten.
+  //
+  // Refreshed every 30 s because the gate expires an un-refreshed ARM after 90 s
+  // (an app killed mid-rep must not hold the sensors at 250 Hz). The FIRST message
+  // on a ready session is sent even when not armed: it is how a g2 gate learns
+  // this app speaks ARM at all. Until then it assumes an app that arms only on the
+  // phone, and keeps 250 Hz.
   const armSentRef = useRef<boolean | null>(null);
+  const sessionActive =
+    armPending ||
+    engineState !== 'idle' ||
+    drillState !== 'idle' ||
+    repeatState !== 'idle' ||
+    restState !== 'idle' ||
+    signalState !== 'idle';
   useEffect(() => {
     if (!connected || phase !== 'ready') return undefined;
     const send = (on: boolean) => {
       armSentRef.current = on;
       sendFrame(buildArm(on)).catch(() => {});
     };
-    if (armSentRef.current !== timingVisible) send(timingVisible);
-    if (!timingVisible) return undefined;
+    if (armSentRef.current !== sessionActive) send(sessionActive);
+    if (!sessionActive) return undefined;
     const t = setInterval(() => send(true), 30000);
     return () => clearInterval(t);
-  }, [connected, phase, timingVisible, sendFrame]);
+  }, [connected, phase, sessionActive, sendFrame]);
+
+  // A REP DOES NOT START ON A 10 Hz SENSOR. ARM goes out at once; the engine arms
+  // only when every g2 gate reports it is out of power saving and confirmed back
+  // at 250 Hz (GATE_INFO without LUNA_LOW / LUNA_WAKING). A gate on older firmware
+  // never power-saves and has no entry, so it never holds a rep. If no
+  // confirmation comes within 2.5 s the rep arms anyway and the log says so — a
+  // dropped GATE_INFO must not lock the coach out of timing.
+  const hwRef = useRef(hw);
+  hwRef.current = hw;
+  const armTokenRef = useRef(0);
+  const sensorsReady = (h: Record<number, GateHw>) =>
+    Object.values(h).every(
+      (g) => (g.caps2 & CAP2_LUNA_LOWPOWER) === 0 || (g.flags & (GI_LUNA_LOW | GI_LUNA_WAKING)) === 0,
+    );
+  const afterSensorsReady = useCallback(
+    (fn: () => void, label: string) => {
+      const token = ++armTokenRef.current;
+      armSentRef.current = true;
+      sendFrame(buildArm(true)).catch(() => {});
+      if (sensorsReady(hwRef.current)) {
+        fn();
+        return;
+      }
+      setArmPending(true);
+      const t0 = Date.now();
+      const tick = () => {
+        if (armTokenRef.current !== token) return; // cancelled meanwhile
+        const ready = sensorsReady(hwRef.current);
+        if (ready || Date.now() - t0 > 2500) {
+          setArmPending(false);
+          pushLog(
+            ready
+              ? `${label}: sensors at 250 Hz after ${Date.now() - t0} ms`
+              : `${label}: sensors not confirmed at 250 Hz after 2.5 s — arming anyway`,
+          );
+          fn();
+          return;
+        }
+        setTimeout(tick, 20);
+      };
+      setTimeout(tick, 20);
+    },
+    [sendFrame, pushLog],
+  );
+  const cancelPendingArm = useCallback(() => {
+    armTokenRef.current += 1;
+    setArmPending(false);
+  }, []);
+  const armGated = useCallback(async () => {
+    afterSensorsReady(() => void arm(), 'Timer');
+  }, [afterSensorsReady, arm]);
+  const armDrillGated = useCallback(
+    (config: DrillConfig) => afterSensorsReady(() => armDrill(config), config.label),
+    [afterSensorsReady, armDrill],
+  );
+  const armRepeatGated = useCallback(
+    (config: RepeatConfig, targetLaps: number | null = null) =>
+      afterSensorsReady(() => armRepeat(config, targetLaps), config.title),
+    [afterSensorsReady, armRepeat],
+  );
+  // NOT gated: a rest rep's START IS THE TAP, read from the phone clock at arm.
+  // Holding it for the sensors would move the start later and shorten the time.
+  // Its finish is a crossing a lap away, long after the sensors are back.
+  const armRestRepNow = useCallback(
+    (config: RepeatConfig) => {
+      armSentRef.current = true;
+      sendFrame(buildArm(true)).catch(() => {});
+      armRestRep(config);
+    },
+    [sendFrame, armRestRep],
+  );
 
   // ---- g2: start signal, beeps, buzzer setting ---------------------------
-  const startSignal = useCallback(
+  const startSignalNow = useCallback(
     (soundCompMs: number, minMs = 1500, maxMs = 3000) => {
       engineRef.current.reset();
       setEngineState(engineRef.current.state);
@@ -1078,11 +1168,17 @@ export function V2Provider({ children }: { children: ReactNode }) {
     },
     [sendFrame, pushLog],
   );
+  const startSignal = useCallback(
+    (soundCompMs: number, minMs = 1500, maxMs = 3000) =>
+      afterSensorsReady(() => startSignalNow(soundCompMs, minMs, maxMs), 'start signal'),
+    [afterSensorsReady, startSignalNow],
+  );
   const cancelSignal = useCallback(() => {
+    cancelPendingArm();
     signalRef.current.reset();
     setSignalState('idle');
     sendFrame(buildStartSignal(START_ID, 0, 0)).catch(() => {});
-  }, [sendFrame]);
+  }, [sendFrame, cancelPendingArm]);
   const beep = useCallback(
     (pattern: number) => {
       sendFrame(buildBeep(START_ID, pattern)).catch(() => {});
@@ -1121,9 +1217,12 @@ export function V2Provider({ children }: { children: ReactNode }) {
     ping,
     log,
     bringUp,
-    arm,
+    arm: armGated,
     armCompare,
-    resetEngine,
+    resetEngine: () => {
+      cancelPendingArm();
+      resetEngine();
+    },
     clearComparisons,
     gateToPhoneMs,
     drillState,
@@ -1131,26 +1230,32 @@ export function V2Provider({ children }: { children: ReactNode }) {
     drillProgress,
     lastDrillRun,
     setDrill,
-    armDrill,
-    cancelDrill,
+    armDrill: armDrillGated,
+    cancelDrill: () => {
+      cancelPendingArm();
+      cancelDrill();
+    },
     repeatState,
     repeatIntervals,
     lastRepSet,
-    armRepeat,
+    armRepeat: armRepeatGated,
     endRepeat,
-    cancelRepeat,
+    cancelRepeat: () => {
+      cancelPendingArm();
+      cancelRepeat();
+    },
     clearLastRepSet,
     repeatDiag,
     restState,
     lastRestRep,
-    armRestRep,
+    armRestRep: armRestRepNow,
     cancelRestRep,
     clearLastRestRep,
     lastStandaloneRun,
     changeSet,
     restoreDefaults,
     hw,
-    setTimingVisible,
+    armPending,
     signalState,
     lastSignalRun,
     startSignal,

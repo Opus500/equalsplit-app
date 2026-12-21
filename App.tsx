@@ -3,12 +3,12 @@
 // mount on demand so they show fresh data each time.
 
 import { useEffect, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { GateProvider } from './src/ble/GateProvider';
-import { V2Provider, useV2 } from './src/ble/V2Provider';
+import { V2Provider } from './src/ble/V2Provider';
 import { SettingsProvider, useSettings } from './src/settings/SettingsProvider';
 import { RosterProvider } from './src/roster/RosterProvider';
 import { PendingRunProvider } from './src/runs/PendingRunProvider';
@@ -85,23 +85,6 @@ function AppShell() {
     if (!devMode && overlay === 'debug') setOverlay('settings');
   }, [devMode, overlay]);
 
-  // ARM FOR EVERY DRILL, IN ONE PLACE. The Timer and Modes tabs hold every way of
-  // timing (Timer, L Drill, Shuttle, both rep modes, the start signal); while one
-  // of them is in front of the coach — not covered by History or Settings, app in
-  // the foreground — the gates are armed and their sensors run at 250 Hz. Leaving
-  // disarms, and g2 gates drop to power saving once nothing else is timing. Done
-  // here rather than per screen so a new mode cannot forget it.
-  const v2 = useV2();
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (st) => setForeground(st === 'active'));
-    return () => sub.remove();
-  }, []);
-  const timingVisible = foreground && overlay === null && (tab === 'timer' || tab === 'drills');
-  const { setTimingVisible } = v2;
-  useEffect(() => {
-    setTimingVisible(timingVisible);
-  }, [timingVisible, setTimingVisible]);
 
   return (
     <View style={styles.root}>
