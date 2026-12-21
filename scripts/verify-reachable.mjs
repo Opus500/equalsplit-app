@@ -920,6 +920,57 @@ console.log('\n6. THE SCREEN FITS THE DEVICE IT IS ON');
     /accessibilityLabel=\{\s*orphans > 0\s*\?/.test(roster));
 }
 
+console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz WHEN TIMING');
+{
+  // v3 boards (g2 firmware) report battery, buzzer and start signal in a new caps2
+  // byte. Twenty v2 boards in the field get the same firmware and an app on older
+  // firmware gets nothing — and both must look exactly as they did: no "--%", no
+  // greyed toggles, no extra line. Every claim reads code(), not prose.
+  const setc = code(join(SRC, 'components', 'SetControl.tsx'));
+  truthy('the battery line lists only gates that report battery sense',
+    /\(h\.caps2 & CAP2_BATTERY\) !== 0 && h\.batteryPct != null/.test(setc));
+  truthy('and without one the header is the row it always was', /if \(!batteries\.length\) return row;/.test(setc));
+  check('no placeholder percentage is ever drawn', /--%|'—%'|\?\?\s*'--'/.test(setc), false);
+
+  const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
+  truthy('the Gates section exists only when a gate has a buzzer', /\{hasBuzzer \? \(\s*<Section title="Gates">/.test(settingsC));
+  truthy('hasBuzzer is read from caps2', /const hasBuzzer = v2\.connected && hwList\.some\(\(h\) => \(h\.caps2 & CAP2_BUZZER\) !== 0\)/.test(settingsC));
+  truthy('the start-signal switch only when a gate can do it', /\{hasStartSignal \? \(/.test(settingsC));
+
+  const timerC = code(join(SRC, 'screens', 'TimerScreen.tsx'));
+  truthy('the Timer only offers a start signal when the start gate reports it',
+    /const signalMode = startSignal && \(\(v2\.hw\[1\]\?\.caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0;/.test(timerC));
+
+  // ARM: one place, every timing tab. A pre-g2 app never sends it, and g2 gates
+  // keep 250 Hz for such an app (firmware: GI_LEGACY_APP / appArmSeen).
+  const appC = code(join(ROOT, 'App.tsx'));
+  truthy('the gates are armed while a timing tab is in front of the coach',
+    /const timingVisible = foreground && overlay === null && \(tab === 'timer' \|\| tab === 'drills'\);/.test(appC));
+  truthy('and told so', /setTimingVisible\(timingVisible\);/.test(appC));
+  const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
+  truthy('the app announces itself on a ready session, armed or not',
+    /if \(armSentRef\.current !== timingVisible\) send\(timingVisible\);/.test(prov));
+  truthy('and refreshes ARM inside the gate’s 90 s expiry', /setInterval\(\(\) => send\(true\), 30000\)/.test(prov));
+
+  // Firmware invariants, read from gate-g2.ino.
+  const fwPath = join(ROOT, 'firmware', 'gate-g2', 'gate-g2.ino');
+  const fw = code(fwPath);
+  check('the TF-Luna save-settings command is never sent', /0x5A,\s*0x04,\s*0x11/i.test(fw), false);
+  truthy('boot sets 250 Hz with the bytes Louis gave', /LUNA_RATE_250\[6\] = \{ 0x5A, 0x06, 0x03, 0xFA, 0x00, 0x5D \}/.test(fw));
+  truthy('power saving on is 10 Hz', /LUNA_PS_ON_10\[6\] = \{ 0x5A, 0x06, 0x35, 0x0A, 0x00, 0x9F \}/.test(fw));
+  truthy('power saving off', /LUNA_PS_OFF\[6\]   = \{ 0x5A, 0x06, 0x35, 0x00, 0x00, 0x95 \}/.test(fw));
+  truthy('leaving power saving re-asserts 250 Hz', /done == LP_PS_OFF\) \{ lunaSend\(LUNA_RATE_250, LP_RATE\); \}/.test(fw));
+  truthy('an app that never sent ARM keeps the sensor at full rate', /if \(bleConnected && !appArmSeen\) return false;/.test(fw));
+  truthy('so does a partner that never reports (older firmware)',
+    /if \(!peerInfoMs\[i\] \|\| \(nowMs - peerInfoMs\[i\]\) >= PEER_INFO_FRESH_MS\) return false;/.test(fw));
+  truthy('and anything timing anywhere in the set', /if \(timingActive\(nowMs\)\) return false;/.test(fw));
+  truthy('rev 3 never drives GPIO25', /if \(hwRev >= 3\) \{[\s\S]{0,400}\} else \{\s*pinMode\(BUZZER_PIN, OUTPUT\);/.test(fw));
+  check('GPIO34 is read only through the rev-3 battery path', (fw.match(/BATT_PIN_V3/g) || []).length <= 3, true);
+  truthy('the radio never sleeps (contract §15)', (fw.match(/WiFi\.setSleep\(false\)/g) || []).length === 2);
+  truthy('the a3 params blob is untouched', /static_assert\(sizeof\(Params\) == 16/.test(fw));
+  truthy('80 MHz stays off unless chosen', /#define EQ_CPU_80MHZ 0/.test(fw));
+}
+
 console.log('\n=============================');
 console.log(
   failures === 0
