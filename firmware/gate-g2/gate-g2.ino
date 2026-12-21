@@ -25,7 +25,17 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-a1 (v3: battery, buzzer, Luna power saving)"
+#define FW_BUILD "gate-g2-a2 (v3: battery, buzzer, Luna power saving)"
+// PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
+// partitions.csv beside this file - the core copies it over whatever the IDE menu
+// says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the
+// default table, so HWREV and every setting survive the switch, provided "Erase All
+// Flash Before Sketch Upload" stays Disabled. The menu still sets the compile-time
+// SIZE CHECK, so it must match - an #error, because the IDE hides #warning unless
+// Preferences > Compiler warnings is raised, and a quiet mismatch is the failure:
+#ifndef ARDUINO_PARTITION_min_spiffs
+#error "Select Tools > Partition Scheme > Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)"
+#endif
 // ============================================================================
 
 #include <Wire.h>
@@ -117,6 +127,7 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define GI_SA_ACTIVE   0x10   // standalone / mirror run armed or running, or start signal
 #define GI_LUNA_LOW    0x20   // this gate's TF-Luna is in power saving right now
 #define GI_BUZZER_ON   0x40   // feedback beeps enabled
+#define GI_LUNA_WAKING 0x80   // leaving power saving: not yet confirmed back at 250 Hz
 
 // ===================== GATT (end-state, §3) =================================
 #define UUID_SERVICE  "7E5D0001-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
@@ -443,6 +454,7 @@ void oledService(unsigned long nowMs);
 void autoOffService(unsigned long nowMs);
 void serialService();
 void markActivity();
+void oledWakeNow();
 bool saIsActive();
 
 // ===================== small utilities =====================================
@@ -670,6 +682,7 @@ void v2BeamDetect(int16_t dist, unsigned long nowUs) {
     v2DebounceUs = nowUs;
     v2LastBeam = beam;
     v2EmitLocalEvent(beam ? V2_BEAM_BREAK : V2_BEAM_CLEAR, sharedMicros(), 0);
+    markActivity();                                // after the stamp: wakes the OLED
   }
 }
 
@@ -1392,10 +1405,18 @@ uint8_t gateInfoFlags() {
   if (bleConnected && !appArmSeen) f |= GI_LEGACY_APP;
   if (saIsActive() || ssPending) f |= GI_SA_ACTIVE;
   if (lunaLow) f |= GI_LUNA_LOW;
+  if (lunaWaking) f |= GI_LUNA_WAKING;   // the app holds a rep until this clears
   if (hwRev >= 3 && xp.buzzerEnable) f |= GI_BUZZER_ON;
   return f;
 }
-void markActivity() { lastActivityMs = millis(); }
+// Activity also WAKES THE DISPLAY at once, not on the next oledService pass, so a
+// result, an arm or a beam is never drawn onto a dimmed or blank screen.
+void oledWakeNow() {
+  if (!has_display || oledLevel == 2) return;
+  u8g2.setPowerSave(0); u8g2.setContrast(255);
+  oledLevel = 2; lastRender[0] = '\0';            // force a full redraw at full brightness
+}
+void markActivity() { lastActivityMs = millis(); oledWakeNow(); }
 
 // ===================== g2: TF-Luna =========================================
 void lunaSend(const uint8_t* cmd, LunaPend what) {
@@ -1437,6 +1458,7 @@ void lunaOnDataFrame(unsigned long nowUs) {
     if (lunaWaking && lunaFastRun >= 25 && lunaWakeSentUs) {   // ~100 ms of 250 Hz frames
       lunaLastWakeMs = (long)((nowUs - lunaWakeSentUs) / 1000);
       lunaWaking = false;
+      lastInfoFlags = 0xFF;                       // tell the app and the partner now
       Serial.printf("[luna] back to 250 Hz %ld ms after power saving off\n", lunaLastWakeMs);
     }
   }
@@ -1638,6 +1660,7 @@ void gateInfoService(unsigned long nowMs) {
 // ===================== g2: OLED dim/off, auto-off ==========================
 void oledService(unsigned long nowMs) {
   if (!has_display) return;
+  if (timingActive(nowMs)) lastActivityMs = nowMs;   // never dims or blanks while armed
   unsigned long idle = nowMs - lastActivityMs;
   uint8_t want = 2;
   if (xp.oledOffS && idle >= (unsigned long)xp.oledOffS * 1000UL) want = 0;
