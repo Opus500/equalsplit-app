@@ -545,11 +545,14 @@ export function restRepRawJson(rep: RestRep): string {
  * are gate-started by construction, but claiming so from an absent field would be
  * inventing information.
  */
-export function runStartSource(raw: string | null | undefined): 'gate' | 'tap' | null {
+export function runStartSource(raw: string | null | undefined): 'gate' | 'tap' | 'buzzer' | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw);
     if (v?.startSource === 'tap') return 'tap';
+    // g2 start signal: the clock started at the gate's go beep (gate clock, so
+    // gate-accurate), and the time includes the athlete's reaction.
+    if (v?.startSource === 'buzzer') return 'buzzer';
     if (v?.startSource === 'gate') return 'gate';
     if (v?.engine === 'rest-rep') return 'tap';
     return null;

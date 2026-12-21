@@ -171,7 +171,9 @@ export function AthleteDetailModal({
                 ? `${rep.intervals.length} × ${rep.intervals.map((ms) => (ms / 1000).toFixed(2)).join(' / ')}`
                 : runStartSource(r.raw_json) === 'tap'
                   ? `hand-started · ±${HAND_START_ERROR_MS}ms`
-                  : null,
+                  : runStartSource(r.raw_json) === 'buzzer'
+                    ? 'buzzer start · includes reaction'
+                    : null,
           };
         }),
       ),

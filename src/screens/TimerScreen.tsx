@@ -207,11 +207,11 @@ export default function TimerScreen() {
     return () => clearInterval(id);
   }, [v2.signalState]);
 
-  // Save a start-signal run as mode 2 — the existing "Reaction" mode History and
-  // the charts already know: split1 = go -> start gate (reaction + first leg,
-  // compensated), split2 = start gate -> finish gate, total = go -> finish.
-  // The compensation is in the times, not in reaction_offset_ms, and is recorded
-  // in raw_json so it can be re-derived.
+  // Save a start-signal run as an ordinary Timer run (mode 1, the drill it is
+  // tagged with) marked "buzzer start" — startSource 'buzzer' in raw_json, which
+  // History and the athlete page read through runStartSource. The total is go ->
+  // finish gate with the sound-travel compensation taken off; the two splits and
+  // the compensation are kept in raw_json so it can all be re-derived.
   useEffect(() => {
     const run = v2.lastSignalRun;
     if (!run || signalSavedRef.current === run) return;
@@ -226,14 +226,16 @@ export default function TimerScreen() {
     const dr = drillRef.current;
     setFinishedTags({ name: who?.display_name ?? '', drill: dr?.name ?? '' });
     saveRun({
-      mode: 2,
+      mode: 1,
       totalMs: run.totalMs,
-      split1Ms: run.split1Ms ?? 0,
-      split2Ms: run.split2Ms ?? 0,
-      reactionOffsetMs: 0,
+      split1Ms: 0,
+      split2Ms: 0,
       rawJson: JSON.stringify({
         engine: 'start-signal',
         startSource: 'buzzer',
+        timeSource: 'gate',
+        split1Ms: run.split1Ms,
+        split2Ms: run.split2Ms,
         goUs: run.goUs,
         gate1Us: run.gate1Us,
         finishUs: run.finishUs,
