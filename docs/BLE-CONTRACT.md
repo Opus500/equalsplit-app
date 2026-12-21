@@ -604,3 +604,73 @@ g1 only wires reserved space (param `0x0009`, caps bits 4–7).
    `3V3`/`EN`). `setSleep(false)` raises steady-state draw, so power margin must be real rather
    than marginal-USB luck. This is the mitigation for residual 1's class and is a **board** change,
    not a firmware one — it does not gate the firmware freeze.
+
+---
+
+## 19. g2 additions (v3 board) — additive only
+
+Firmware `gate-g2` (`fw_ver` 4, `proto_ver` stays 2). **No existing frame changes layout or
+meaning.** Everything below is either a new type byte (ignored by a3 firmware's
+`default: break` and by the pre-g2 app parser, which returns null for unknown types) or bytes
+appended after a frame's frozen length (the app parser checks *minimum* lengths). Proven against
+the real old parser by `scripts/verify-v2frames.mjs`.
+
+**Hardware revision.** NVS namespace `hw`, key `rev`, default **2** (every pre-v3 unit). Set once
+at flashing over USB serial: `HWREV 3` (saves and reboots), read with `HWREV?`. Not part of the
+`SET_PARAM` blob and not cleared by `RESTORE_DEFAULTS`. GPIO34 is never used to detect the board
+(it floats on v2). Rev 2 never touches GPIO13 or GPIO34; rev 3 never touches GPIO25.
+
+**Rev 3 pins (§15 amended for v3):** buzzer **GPIO13** (active HIGH, low-side MOSFET, external
+pulldown; driven only by LEDC PWM, never DC); battery sense **GPIO34** (ADC1, 220k/220k + 100 nF,
+pin = cell / 2). GPIO25 is unconnected on v3. There is no charge-detect signal.
+
+**`STATUS_REPLY` (0x41) tail**, 11 bytes total on g2:
+```
+[0..7] unchanged (§9). On rev 3: [4] battery_pct (0-100), caps bit2 buzzer_wired = 1.
+[8]  hw_rev
+[9]  caps2   bit0 BATTERY, bit1 BUZZER, bit2 LUNA_LOWPOWER, bit3 START_SIGNAL, bit4 ARM
+[10] flags   (as GATE_INFO [8])
+```
+A g2 bridge relays a partner's status whole; an a3 bridge relays 8 bytes, which the app reads as
+"no capabilities".
+
+**`GATE_INFO` (0x22, link, 10 bytes, version 1)**: every 2 s and on any flag change (+1 repeat),
+broadcast gate to gate and relayed by the bridge to the app:
+```
+[0] 0x22 [1] ver=1 [2] gate_id [3] hw_rev [4] caps2 [5] battery_pct (0xFF none)
+[6..7] battery mV (u16 LE, 0 none) [8] flags [9] fw_ver
+flags: bit0 LOW_BATT, bit1 PHONE (connected here), bit2 APP_ARMED, bit3 LEGACY_APP (a phone
+       here has never sent ARM), bit4 SA_ACTIVE (standalone/mirror armed or running, or a start
+       signal pending), bit5 LUNA_LOW (power saving now), bit6 BUZZER_ON
+```
+Receivers key it by the radio sender (membership front door, SETS-G1 §5b). A later version may
+append; receivers read the v1 fields from a longer frame.
+
+**Commands:**
+
+| Op | Name | Payload | Behaviour |
+|---|---|---|---|
+| `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** The app's timing session is armed. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
+| `0x39` | `BEEP` | `target:u8, pattern:u8` | Feedback pattern (1 armed, 2 finish, 3 error, 4 chirp); obeys `BUZZER_ENABLE`. Relayed. |
+| `0x3A` | `START_SIGNAL` | `target:u8, min_ms:u16, max_ms:u16` | "Set" tone, random wait in [min, max], "go" tone; `BUZZER_FIRED` stamped at the go onset with **flags bit0 = 1**. `max_ms` 0 cancels. Always sounds. Relayed. Rev 3 only. |
+
+**`SET_PARAM` additions** (own NVS namespace `eqx`; the a3 blob is untouched):
+`0x000A BUZZER_ENABLE` (0/1, default 1), `0x000B OLED_DIM_S` (default 60, 0 = never),
+`0x000C OLED_OFF_S` (default 300, 0 = never), `0x000D AUTO_OFF_MIN` (default 0 = never; deep
+sleep, B1 wakes).
+
+**TF-Luna rate policy.** Boot: power saving off, then 250 Hz (`5A 06 03 FA 00 5D`), each
+confirmed by its echo. Never `5A 04 11 69` (save settings). Power saving (`5A 06 35 0A 00 9F`,
+10 Hz) only when **all** of these hold:
+- nothing is timing on this gate or any live partner (`APP_ARMED`, `SA_ACTIVE`);
+- no phone that has never sent `ARM` is connected anywhere in the set;
+- every live same-set partner has sent `GATE_INFO` within 6 s (an a3 partner never does, so a
+  mixed pair stays at 250 Hz);
+- all of the above has held for 10 s.
+
+Leaving power saving: `5A 06 35 00 00 95`, then 250 Hz again. A failed exit retries until it
+lands; a failed entry stays at full rate (three failures in a row disable power saving until
+reboot). The time from power-saving-off to 25 consecutive frames under 6 ms apart is logged and
+reported by `LOOPSTAT`.
+
+**Radio:** `WiFi.setSleep(false)` (§15) is unchanged. Modem sleep stays off.
