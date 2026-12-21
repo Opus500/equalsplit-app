@@ -35,6 +35,14 @@ import {
   buildSetParam,
   PARAM_SET_NUMBER,
   PARAM_RESTORE_DEFAULTS,
+  PARAM_BUZZER_ENABLE,
+  StartSignalEngine,
+  buildArm,
+  buildBeep,
+  buildStartSignal,
+  type GateHw,
+  type SignalRun,
+  type SignalState,
   type V2Frame,
   type V2Run,
   type StandaloneRun,
@@ -60,7 +68,7 @@ import {
   type RestRepState,
   emptyDiag,
 } from './repeats';
-import { GATE_ID_ALL } from './v2constants';
+import { BATTERY_NOT_SENSED, GATE_ID_ALL, GI_BUZZER_ON, GI_LOW_BATT } from './v2constants';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
 import type { LastResult } from './events';
@@ -186,6 +194,22 @@ export type V2ContextValue = {
   changeSet: (n: number) => Promise<void>;
   /** Recovery: RESTORE_DEFAULTS on all reachable gates (Set 1 on next boot). */
   restoreDefaults: () => Promise<void>;
+  /** g2 firmware's hardware facts per gate id. A gate with older firmware has no
+   *  entry, and nothing that depends on one is rendered for it. */
+  hw: Record<number, GateHw>;
+  /** Tell the gates whether a timing screen is in front of the coach. ARM keeps
+   *  their TF-Luna at 250 Hz; without it g2 gates drop to power saving when idle.
+   *  An app that never calls this (any build before g2) keeps them at 250 Hz. */
+  setTimingVisible: (visible: boolean) => void;
+  /** Start-signal run (rev 3 start gate): "set", random wait, "go". */
+  signalState: SignalState;
+  lastSignalRun: SignalRun | null;
+  startSignal: (soundCompMs: number, minMs?: number, maxMs?: number) => void;
+  cancelSignal: () => void;
+  /** Feedback beep on the start gate (rev 3; obeys the gate's buzzer setting). */
+  beep: (pattern: number) => void;
+  /** Feedback beeps on/off on every gate, persisted on the gate. */
+  setBuzzerEnabled: (on: boolean) => Promise<void>;
 };
 
 const V2Context = createContext<V2ContextValue | null>(null);
@@ -198,6 +222,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const repeatRef = useRef(new RepeatEngine(REPEAT_CONTINUOUS));
   const restRef = useRef(new RestRepEngine(REPEAT_REST));
   const observerRef = useRef(new StandaloneObserver());
+  const signalRef = useRef(new StartSignalEngine(START_ID, FINISH_ID));
   // Live mirror of the opt-in flag so the event-stream closure reads it fresh.
   const logStandaloneRef = useRef(logStandalone);
   logStandaloneRef.current = logStandalone;
@@ -232,6 +257,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [repeatDiag, setRepeatDiag] = useState<RepeatDiag>(emptyDiag());
   const [restState, setRestState] = useState<RestRepState>('idle');
   const [lastRestRep, setLastRestRep] = useState<RestRep | null>(null);
+  const [hw, setHw] = useState<Record<number, GateHw>>({});
+  const [signalState, setSignalState] = useState<SignalState>('idle');
+  const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
+  const [timingVisible, setTimingVisible] = useState(false);
 
   // Live mirrors (refs) so the async bring-up reads current values, not stale.
   const discoveredRef = useRef<Record<string, number>>({}); // mac -> lastSeenMs
@@ -470,8 +499,35 @@ export function V2Provider({ children }: { children: ReactNode }) {
           engine.setSynced(f.gateId, f.caps.timeSynced);
           drill.setSynced(f.gateId, f.caps.timeSynced);
           observer.setSynced(f.gateId, f.caps.timeSynced);
+          signalRef.current.setSynced(f.gateId, f.caps.timeSynced);
+          // g2 tail: only then does the gate have hardware facts to show. The
+          // battery here is the reserved byte [4]; GATE_INFO refreshes it.
+          if (f.ext && f.gateId) {
+            const ext = f.ext;
+            setHw((prev) => ({
+              ...prev,
+              [f.gateId]: {
+                hwRev: ext.hwRev,
+                caps2: ext.caps2,
+                batteryPct: f.batteryPct === BATTERY_NOT_SENSED ? null : Math.min(100, f.batteryPct),
+                batteryMv: prev[f.gateId]?.batteryMv ?? null,
+                lowBattery: (ext.flags & GI_LOW_BATT) !== 0,
+                flags: ext.flags,
+                fwVer: f.fwVer,
+              },
+            }));
+          }
           rebuildGates();
           break;
+        case 'gateInfo':
+          if (f.gateId) setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
+          break;
+        case 'buzzer': {
+          const run = signalRef.current.ingest(f);
+          setSignalState(signalRef.current.state);
+          if (run) setLastSignalRun(run);
+          break;
+        }
         case 'pingReply': {
           const w = pingWaiters.current.get(f.appMicros);
           if (w) {
@@ -484,6 +540,11 @@ export function V2Provider({ children }: { children: ReactNode }) {
           if (f.edge === 'break') {
             engine.onBeamBreak(f.gateId, f.micros, atMs);
             setEngineState(engine.state);
+          }
+          if (signalRef.current.state === 'running') {
+            const run = signalRef.current.ingest(f);
+            setSignalState(signalRef.current.state);
+            if (run) setLastSignalRun(run);
           }
           // Drills need BOTH edges (start on a CLEAR); the observer ignores clears.
           drill.ingest(f, atMs);
@@ -727,6 +788,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
         setDrillState('idle');
         setDrillRunning(null);
         setDrillProgress(null);
+        signalRef.current.reset();
+        setSignalState('idle');
+        setHw({});
+        armSentRef.current = null;
         setPhase('idle');
       }
       return;
@@ -977,6 +1042,68 @@ export function V2Provider({ children }: { children: ReactNode }) {
     }
   }, [sendFrame, waitFor, pushLog, rebuildGates]);
 
+  // ---- g2: ARM session ---------------------------------------------------
+  // Armed while a timing screen is in front of the coach and the session is
+  // ready; refreshed every 30 s because the gate expires an un-refreshed ARM
+  // after 90 s (an app killed mid-session must not hold the sensors at 250 Hz).
+  // The FIRST message on a ready session is sent even when not armed: it is how a
+  // g2 gate learns this app speaks ARM at all. Until then it assumes an app that
+  // arms only on the phone and keeps 250 Hz.
+  const armSentRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!connected || phase !== 'ready') return undefined;
+    const send = (on: boolean) => {
+      armSentRef.current = on;
+      sendFrame(buildArm(on)).catch(() => {});
+    };
+    if (armSentRef.current !== timingVisible) send(timingVisible);
+    if (!timingVisible) return undefined;
+    const t = setInterval(() => send(true), 30000);
+    return () => clearInterval(t);
+  }, [connected, phase, timingVisible, sendFrame]);
+
+  // ---- g2: start signal, beeps, buzzer setting ---------------------------
+  const startSignal = useCallback(
+    (soundCompMs: number, minMs = 1500, maxMs = 3000) => {
+      engineRef.current.reset();
+      setEngineState(engineRef.current.state);
+      signalRef.current.arm(soundCompMs);
+      setSignalState(signalRef.current.state);
+      sendFrame(buildStartSignal(START_ID, minMs, maxMs)).catch((e) => {
+        pushLog(`start signal failed: ${String(e)}`);
+        signalRef.current.reset();
+        setSignalState('idle');
+      });
+      pushLog(`start signal (comp ${soundCompMs.toFixed(1)} ms)`);
+    },
+    [sendFrame, pushLog],
+  );
+  const cancelSignal = useCallback(() => {
+    signalRef.current.reset();
+    setSignalState('idle');
+    sendFrame(buildStartSignal(START_ID, 0, 0)).catch(() => {});
+  }, [sendFrame]);
+  const beep = useCallback(
+    (pattern: number) => {
+      sendFrame(buildBeep(START_ID, pattern)).catch(() => {});
+    },
+    [sendFrame],
+  );
+  const setBuzzerEnabled = useCallback(
+    async (on: boolean) => {
+      await sendFrame(buildSetParam(GATE_ID_ALL, PARAM_BUZZER_ENABLE, on ? 1 : 0, true));
+      // Optimistic: GATE_INFO confirms within ~2 s.
+      setHw((prev) => {
+        const next: Record<number, GateHw> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[Number(k)] = { ...v, flags: on ? v.flags | GI_BUZZER_ON : v.flags & ~GI_BUZZER_ON };
+        }
+        return next;
+      });
+    },
+    [sendFrame],
+  );
+
   const value: V2ContextValue = {
     active,
     retain,
@@ -1022,6 +1149,14 @@ export function V2Provider({ children }: { children: ReactNode }) {
     lastStandaloneRun,
     changeSet,
     restoreDefaults,
+    hw,
+    setTimingVisible,
+    signalState,
+    lastSignalRun,
+    startSignal,
+    cancelSignal,
+    beep,
+    setBuzzerEnabled,
   };
 
   return <V2Context.Provider value={value}>{children}</V2Context.Provider>;
