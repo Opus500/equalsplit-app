@@ -641,7 +641,8 @@ broadcast gate to gate and relayed by the bridge to the app:
 [6..7] battery mV (u16 LE, 0 none) [8] flags [9] fw_ver
 flags: bit0 LOW_BATT, bit1 PHONE (connected here), bit2 APP_ARMED, bit3 LEGACY_APP (a phone
        here has never sent ARM), bit4 SA_ACTIVE (standalone/mirror armed or running, or a start
-       signal pending), bit5 LUNA_LOW (power saving now), bit6 BUZZER_ON
+       signal pending), bit5 LUNA_LOW (power saving now), bit6 BUZZER_ON, bit7 LUNA_WAKING
+       (leaving power saving, 250 Hz not yet confirmed)
 ```
 Receivers key it by the radio sender (membership front door, SETS-G1 §5b). A later version may
 append; receivers read the v1 fields from a longer frame.
@@ -650,7 +651,7 @@ append; receivers read the v1 fields from a longer frame.
 
 | Op | Name | Payload | Behaviour |
 |---|---|---|---|
-| `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** The app's timing session is armed. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
+| `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** A rep or set has been started in the app and has not ended (the app arms on start, disarms on finish or cancel; an open screen with nothing started is not armed). The app holds a beam-started rep until every g2 gate reports neither `LUNA_LOW` nor `LUNA_WAKING` (2.5 s cap); a rest rep, whose start is the tap, is not held. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
 | `0x39` | `BEEP` | `target:u8, pattern:u8` | Feedback pattern (1 armed, 2 finish, 3 error, 4 chirp); obeys `BUZZER_ENABLE`. Relayed. |
 | `0x3A` | `START_SIGNAL` | `target:u8, min_ms:u16, max_ms:u16` | "Set" tone, random wait in [min, max], "go" tone; `BUZZER_FIRED` stamped at the go onset with **flags bit0 = 1**. `max_ms` 0 cancels. Always sounds. Relayed. Rev 3 only. |
 
@@ -674,3 +675,12 @@ reboot). The time from power-saving-off to 25 consecutive frames under 6 ms apar
 reported by `LOOPSTAT`.
 
 **Radio:** `WiFi.setSleep(false)` (§15) is unchanged. Modem sleep stays off.
+
+**Display:** any button press, beam edge, standalone state change (including a result) or ARM
+wakes the OLED at once, before anything is drawn. It never dims or blanks while anything is
+timing, and auto-off never fires then.
+
+**Partitions:** Minimal SPIFFS (`firmware/gate-g2/partitions.csv`: two 1.9 MB app slots for a
+later OTA, 128 KB SPIFFS). NVS and otadata are at the default table's offsets, so the hardware
+revision and every setting survive the switch unless the upload erases flash. The sketch refuses
+to compile unless Tools > Partition Scheme is also Minimal SPIFFS (it sets the size check).

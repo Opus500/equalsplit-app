@@ -1,11 +1,13 @@
 # Gate v3 (gate-g2): bench test checklist
 
-Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-a1`. App: branch `feature/gate-v3`.
+Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-a2`. App: branch `feature/gate-v3`.
 None of this has run on hardware yet. Every line is something to observe, not something known.
 
 Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 
 ## 0. Flashing and provisioning
+- [ ] Arduino IDE: Tools > Partition Scheme > **Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)**, and Tools > Erase All Flash Before Sketch Upload > **Disabled**. (The sketch will not compile on any other scheme.)
+- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from gate-g2-a1 on the old table: after flashing a2 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
 - [ ] The boot line reads `[boot] EqualSplit gate-g2-a1 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
 - [ ] On each **v3** board: `HWREV 3` prints "saved — rebooting", and the boot line then shows `hw rev 3`. It survives a power cycle.
 - [ ] Restore defaults (from the Lab, or B1 held at boot) does **not** change `HWREV?`.
@@ -18,13 +20,17 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 - [ ] New app: no battery line under the gate header, no Gates section in Settings, and the Timer button reads "Arm gate".
 - [ ] The OLED dims after 60 s idle and turns off after 5 min, and a button press wakes it. *This is a deliberate change from a3; confirm you want it on v2 boards.*
 
+## 1b. OLED (both boards)
+- [ ] Dimmed or off, the display wakes at once on: a button press, a beam break, a new result, and an ARM from the app. A result never appears on a dim or blank screen.
+- [ ] While a run is armed or running (standalone or app), the display never dims or turns off.
+
 ## 2. v3 board (hw rev 3)
 - [ ] Power-on chirp.
 - [ ] Battery: `LOOPSTAT batt_mv` is within about 50 mV of a meter on the cell, and `batt_pct` is plausible. Calibrate the table in `battPercentFromMv()` against a full discharge.
 - [ ] Low battery: below 3.50 V you get `low=1`, a low-battery beep, `!` on the OLED, and an orange "low" in the app. It clears above 3.60 V.
 - [ ] Buzzer: an armed beep on B1 arm, a finish beep on a result, an error beep on a timeout. Is it loud enough outdoors? Try both the buzzer and the speaker.
 - [ ] Settings → Gates → Beeps off silences the feedback beeps; turning it back on restores them. The setting survives a power cycle.
-- [ ] Start signal (Settings → Gates → Start signal on, with a v3 start gate): "Start signal" → set beep → 1.5–3 s pause → go beep → run. The time is saved as a Reaction run with Go → Gate 1, Gate 1 → Gate 2, and Go → Gate 2.
+- [ ] Start signal (Settings → Gates → Start signal on, with a v3 start gate): "Start signal" → set beep → 1.5–3 s pause → go beep → run. It is saved as an ordinary Timer run under its drill, with a **buzzer start** tag in History and "buzzer start · includes reaction" in the athlete's run list.
 - [ ] Compensation: at 2 m the Settings note says 5.8 ms. Check a run's total against a reference time.
 - [ ] Cancel during "Set…" stops the go beep.
 
@@ -41,12 +47,13 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 - [ ] **a3 partner + g2 partner** (one gate not yet reflashed): times normally, and the g2 gate stays at `luna=normal` throughout.
 
 ## 5. TF-Luna mode switching
-- [ ] New app, connected, on the Roster tab (not timing) for more than 10 s: **both** gates show `luna=power-saving` and `luna_fps` ≈ 10.
-- [ ] Switch to Timer or Modes: both gates go back to `luna=normal` and `luna_fps` ≈ 250. **Record `wake_ms`**, the measured time from power saving off to sustained 250 Hz. This is the number you asked for.
-- [ ] Repeat for every mode: Timer, L Drill, Shuttle, Continuous, Repeats with rest, and start signal. Before the first rep, each must show `armed=1` on the bridge and 250 Hz on both gates.
-- [ ] Open Settings or History over a timing tab: the gates disarm and go to power saving after 10 s. Close it: back to 250 Hz.
-- [ ] Background the app: disarm. Bring it back: re-arm.
-- [ ] Kill the app while armed: the bridge drops `armed` within 90 s and goes to power saving.
+- [ ] New app, connected, a timing screen open but **nothing started**, for more than 10 s: **both** gates show `luna=power-saving`, `luna_fps` ≈ 10, `armed=0`.
+- [ ] Start a rep (Arm gate): the header shows "starting sensors…" briefly, then the rep arms. **Record `wake_ms` on both gates** (LOOPSTAT, or the `[luna] back to 250 Hz N ms` line): this is the start-to-250 Hz time. The app log shows the same wait as "sensors at 250 Hz after N ms".
+- [ ] Repeat for every mode and record `wake_ms` each time: Timer, L Drill, Shuttle, Continuous, start signal. Each must show `armed=1` and 250 Hz on both gates before the start beam can count.
+- [ ] Repeats with rest: the rep starts on the tap with no wait (its start is the tap); both gates are at 250 Hz well before the crossing.
+- [ ] L Drill with the athlete already standing in the start gate: they leave immediately after Arm. Does the start register correctly? This is the case most sensitive to `wake_ms`.
+- [ ] Finish or cancel a rep: `armed=0`, power saving 10 s later. Between reps of the same drill the gates go to power saving after 10 s and wake on the next start.
+- [ ] Kill the app mid-rep: the bridge drops `armed` within 90 s and goes to power saving.
 - [ ] Disconnect the phone (or walk away): power saving after 10 s. Then a standalone B1 arm: both gates go to 250 Hz (the partner via GATE_INFO) before the athlete reaches the beam.
 - [ ] After any wake, LOOPSTAT never shows `rate250=unconfirmed`.
 
@@ -58,6 +65,7 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 
 ## 7. Power
 - [ ] Current draw (meter on the cell): normal, power saving, and OLED off.
+- [ ] Auto-off never fires while a run is armed or running, even past the idle time.
 - [ ] Auto-off: set `AUTO_OFF_MIN` with SET_PARAM. The gate deep-sleeps after the idle time, B1 wakes it, it boots normally, and `[luna] power saving off confirmed` appears on wake.
 
 ## Can't be verified without hardware
