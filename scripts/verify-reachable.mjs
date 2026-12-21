@@ -941,16 +941,37 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('the Timer only offers a start signal when the start gate reports it',
     /const signalMode = startSignal && \(\(v2\.hw\[1\]\?\.caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0;/.test(timerC));
 
-  // ARM: one place, every timing tab. A pre-g2 app never sends it, and g2 gates
-  // keep 250 Hz for such an app (firmware: GI_LEGACY_APP / appArmSeen).
+  // ARM: from the moment a rep is STARTED until it ends, for every engine. An open
+  // timing screen with nothing started is not armed. A pre-g2 app never sends it,
+  // and g2 gates keep 250 Hz for such an app (firmware: appArmSeen).
   const appC = code(join(ROOT, 'App.tsx'));
-  truthy('the gates are armed while a timing tab is in front of the coach',
-    /const timingVisible = foreground && overlay === null && \(tab === 'timer' \|\| tab === 'drills'\);/.test(appC));
-  truthy('and told so', /setTimingVisible\(timingVisible\);/.test(appC));
+  check('no screen-visibility arming is left in App.tsx', /setTimingVisible|timingVisible/.test(appC), false);
   const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
-  truthy('the app announces itself on a ready session, armed or not',
-    /if \(armSentRef\.current !== timingVisible\) send\(timingVisible\);/.test(prov));
-  truthy('and refreshes ARM inside the gate’s 90 s expiry', /setInterval\(\(\) => send\(true\), 30000\)/.test(prov));
+  for (const st of ['armPending', "engineState !== 'idle'", "drillState !== 'idle'", "repeatState !== 'idle'",
+    "restState !== 'idle'", "signalState !== 'idle'"]) {
+    truthy(`the session counts as armed while ${st}`, prov.includes(`const sessionActive =`) &&
+      prov.slice(prov.indexOf('const sessionActive ='), prov.indexOf('const sessionActive =') + 300).includes(st));
+  }
+  truthy('ARM follows the session, and the first message on a ready session announces the app',
+    /if \(armSentRef\.current !== sessionActive\) send\(sessionActive\);/.test(prov));
+  truthy('and refreshes inside the gate’s 90 s expiry', /setInterval\(\(\) => send\(true\), 30000\)/.test(prov));
+  // A REP NEVER STARTS ON A 10 Hz SENSOR: the beam-started engines wait for every
+  // g2 gate to report it has left power saving and is confirmed back at 250 Hz.
+  truthy('sensors are ready only without LUNA_LOW and LUNA_WAKING',
+    /\(g\.flags & \(GI_LUNA_LOW \| GI_LUNA_WAKING\)\) === 0/.test(prov));
+  for (const [name, gated] of [['arm', 'armGated'], ['armDrill', 'armDrillGated'], ['armRepeat', 'armRepeatGated']]) {
+    truthy(`${name} waits for the sensors`, new RegExp(`${name}: ${gated},`).test(prov));
+  }
+  truthy('so does the start signal', /afterSensorsReady\(\(\) => startSignalNow\(/.test(prov));
+  truthy('but a rest rep does not — its start is the tap itself', /armRestRep: armRestRepNow,/.test(prov) &&
+    !/afterSensorsReady\(\(\) => armRestRep/.test(prov));
+  truthy('a dropped confirmation cannot lock the coach out', /Date\.now\(\) - t0 > 2500/.test(prov));
+  // Start-signal runs are ordinary Timer runs with a buzzer-start tag.
+  const timerSave = code(join(SRC, 'screens', 'TimerScreen.tsx'));
+  const sigSave = timerSave.slice(timerSave.indexOf("engine: 'start-signal'") - 200, timerSave.indexOf("engine: 'start-signal'"));
+  truthy('a start-signal run is saved as mode 1', /mode: 1,/.test(sigSave));
+  truthy('marked buzzer start', /startSource: 'buzzer'/.test(timerSave));
+  truthy('and History shows the tag', /styles\.handTag\}>buzzer start</.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
 
   // Firmware invariants, read from gate-g2.ino.
   const fwPath = join(ROOT, 'firmware', 'gate-g2', 'gate-g2.ino');
@@ -969,6 +990,23 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('the radio never sleeps (contract §15)', (fw.match(/WiFi\.setSleep\(false\)/g) || []).length === 2);
   truthy('the a3 params blob is untouched', /static_assert\(sizeof\(Params\) == 16/.test(fw));
   truthy('80 MHz stays off unless chosen', /#define EQ_CPU_80MHZ 0/.test(fw));
+  truthy('a wake is reported until 250 Hz is confirmed', /if \(lunaWaking\) f \|= GI_LUNA_WAKING;/.test(fw));
+  // The display wakes on activity at once, and never dims or blanks while armed.
+  truthy('activity wakes the OLED immediately', /void markActivity\(\) \{ lastActivityMs = millis\(\); oledWakeNow\(\); \}/.test(fw));
+  truthy('a beam edge is activity', /V2_BEAM_CLEAR, sharedMicros\(\), 0\);\s*markActivity\(\);/.test(fw));
+  truthy('a result is a state change, and every state change is activity',
+    /void saGo\(SaState s\) \{[\s\S]{0,120}markActivity\(\);/.test(fw));
+  truthy('ARM is activity', /appArmRefreshMs = millis\(\);[\s\S]{0,120}markActivity\(\);/.test(fw));
+  truthy('the OLED never dims or blanks while timing', /if \(timingActive\(nowMs\)\) lastActivityMs = nowMs;/.test(fw));
+  truthy('auto-off never fires while timing',
+    /void autoOffService[\s\S]{0,200}if \(bleConnected \|\| saIsActive\(\) \|\| ssPending \|\| timingActive\(nowMs\)\)/.test(fw));
+  truthy('auto-off defaults to never', /ExtParams xp = \{ 1, 60, 300, 0 \};/.test(fw));
+  // Partitions: Minimal SPIFFS from the sketch folder, NVS where it always was.
+  const parts = read(join(ROOT, 'firmware', 'gate-g2', 'partitions.csv'));
+  truthy('the sketch carries the Minimal SPIFFS table', /app0,\s*app,\s*ota_0,\s*0x10000,\s*0x1E0000/.test(parts));
+  truthy('with NVS at the default table’s offset and size, so HWREV and settings survive',
+    /nvs,\s*data,\s*nvs,\s*0x9000,\s*0x5000/.test(parts));
+  truthy('and a build on the wrong menu stops', /#ifndef ARDUINO_PARTITION_min_spiffs\s*#error/.test(fw));
 }
 
 console.log('\n=============================');
