@@ -40,6 +40,8 @@ import {
   buildArm,
   buildBeep,
   buildStartSignal,
+  buildPreview,
+  type DistReading,
   type GateHw,
   type SignalRun,
   type SignalState,
@@ -227,6 +229,12 @@ export type V2ContextValue = {
    *  restart. Works on a3 firmware as well as later builds, and on the gate the
    *  phone is not connected to (the bridge relays targeted commands). */
   setDetectionDistance: (gateId: number, cm: number) => Promise<'confirmed' | 'mismatch' | 'no-reply'>;
+  /** Live distance per gate id while a preview runs (g2, CAP2_RANGE_PREVIEW). */
+  preview: Record<number, DistReading & { at: number }>;
+  /** A screen showing the preview calls this while it is visible. Stopped on
+   *  false, disconnect, and whenever a rep is armed; the gate also stops on its
+   *  own 5 s after the last refresh. */
+  setPreviewWanted: (on: boolean) => void;
 };
 
 const V2Context = createContext<V2ContextValue | null>(null);
@@ -278,6 +286,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [signalState, setSignalState] = useState<SignalState>('idle');
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
   const [armPending, setArmPending] = useState(false);
+  const [preview, setPreview] = useState<Record<number, DistReading & { at: number }>>({});
+  const [previewWanted, setPreviewWanted] = useState(false);
 
   // Live mirrors (refs) so the async bring-up reads current values, not stale.
   const discoveredRef = useRef<Record<string, number>>({}); // mac -> lastSeenMs
@@ -532,6 +542,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
                 lowBattery: (ext.flags & GI_LOW_BATT) !== 0,
                 flags: ext.flags,
                 fwVer: f.fwVer,
+                // The status tail has no flags2: keep what GATE_INFO last said.
+                blocked: prev[f.gateId]?.blocked ?? false,
               },
             }));
           }
@@ -539,6 +551,12 @@ export function V2Provider({ children }: { children: ReactNode }) {
           break;
         case 'gateInfo':
           if (f.gateId) setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
+          break;
+        case 'dist':
+          if (f.gateId) {
+            const { kind: _k, ...r } = f;
+            setPreview((prev) => ({ ...prev, [f.gateId]: { ...r, at: Date.now() } }));
+          }
           break;
         case 'buzzer': {
           const run = signalRef.current.ingest(f);
@@ -1091,6 +1109,23 @@ export function V2Provider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [connected, phase, sessionActive, sendFrame]);
 
+  // LIVE DISTANCE PREVIEW. Runs while a screen wants it, the session is ready,
+  // and nothing is timing — a rep being started ends it at once (and the gate
+  // refuses it while anything is timing). Refreshed every 2 s; the gate drops it
+  // 5 s after the last refresh, so a killed app cannot leave it running.
+  const previewOn = previewWanted && connected && phase === 'ready' && !sessionActive;
+  useEffect(() => {
+    if (!previewOn) {
+      if (connected) sendFrame(buildPreview(GATE_ID_ALL, false)).catch(() => {});
+      setPreview({});
+      return undefined;
+    }
+    const send = () => sendFrame(buildPreview(GATE_ID_ALL, true)).catch(() => {});
+    send();
+    const t = setInterval(send, 2000);
+    return () => clearInterval(t);
+  }, [previewOn, connected, sendFrame]);
+
   // A REP DOES NOT START ON A 10 Hz SENSOR. ARM goes out at once; the engine arms
   // only when every g2 gate reports it is out of power saving and confirmed back
   // at 250 Hz (GATE_INFO without LUNA_LOW / LUNA_WAKING). A gate on older firmware
@@ -1313,6 +1348,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     beep,
     setBuzzerEnabled,
     setDetectionDistance,
+    preview,
+    setPreviewWanted,
   };
 
   return <V2Context.Provider value={value}>{children}</V2Context.Provider>;

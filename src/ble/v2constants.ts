@@ -26,6 +26,8 @@ export enum V2Link {
   /** g2 firmware: per-gate hardware revision, caps2, battery and flags. Sent
    *  gate↔gate every 2 s and relayed to the app. Older firmware never sends it. */
   GateInfo = 0x22,
+  /** g2: one live distance reading, sent only while a preview is running. */
+  Dist = 0x23,
 }
 
 /** Commands (phone → bridge; targeted ones relayed gate→gate), 0x30–0x3F. */
@@ -48,6 +50,9 @@ export enum V2Cmd {
   /** g2: "set ... go" with a random delay; the gate emits BUZZER_FIRED (flags
    *  bit0) at the go tone. */
   StartSignal = 0x3a,
+  /** g2: live distance preview on (1) / off (0); the gate stops after 5 s unrefreshed
+   *  and never runs it while anything is timing. */
+  Preview = 0x3b,
 }
 
 /** Replies (gate → phone), 0x40–0x4F. */
@@ -75,6 +80,7 @@ export const CAP2_BUZZER = 0x02;
 export const CAP2_LUNA_LOWPOWER = 0x04;
 export const CAP2_START_SIGNAL = 0x08;
 export const CAP2_ARM = 0x10;
+export const CAP2_RANGE_PREVIEW = 0x20;
 
 /** GATE_INFO / STATUS_REPLY[10] flags. */
 export const GI_LOW_BATT = 0x01;
@@ -86,6 +92,10 @@ export const GI_LUNA_LOW = 0x20;
 export const GI_BUZZER_ON = 0x40;
 /** Leaving power saving, not yet confirmed back at 250 Hz. A rep waits for it. */
 export const GI_LUNA_WAKING = 0x80;
+/** GATE_INFO [10] flags2: the beam has read broken for 3 s — something is in front. */
+export const GI2_BLOCKED = 0x01;
+/** TF-Luna strength that means overexposed (sunlight). */
+export const LUNA_AMP_SATURATED = 65535;
 
 /** BUZZER_FIRED flags bit0: this was the "go" of a start signal. */
 export const BUZZER_FLAG_START_SIGNAL = 0x01;

@@ -20,6 +20,7 @@ import {
   CAP_TIME_SYNCED,
   BUZZER_FLAG_START_SIGNAL,
   GI_LOW_BATT,
+  GI2_BLOCKED,
   V2Cmd,
 } from './v2constants';
 
@@ -68,6 +69,20 @@ export type GateHw = {
   lowBattery: boolean;
   flags: number;
   fwVer: number;
+  /** GATE_INFO [10] (a3-era g2 builds send 10 bytes: false). */
+  blocked: boolean;
+};
+
+/** One live preview reading (DIST 0x23). */
+export type DistReading = {
+  gateId: number;
+  /** cm; 0 = the sensor reports nothing in range */
+  distCm: number;
+  /** TF-Luna signal strength; 65535 = overexposed */
+  amp: number;
+  /** what the detection rule would say about this reading at the gate's cutoff */
+  wouldTrigger: boolean;
+  blocked: boolean;
 };
 
 export type V2Frame =
@@ -88,7 +103,8 @@ export type V2Frame =
        *  older firmware, or an a3 bridge that relayed only the first 8 bytes. */
       ext: { hwRev: number; caps2: number; flags: number } | null;
     }
-  | { kind: 'gateInfo'; gateId: number; hw: GateHw };
+  | { kind: 'gateInfo'; gateId: number; hw: GateHw }
+  | ({ kind: 'dist' } & DistReading);
 
 function parseCaps(c: number): V2Caps {
   return {
@@ -158,7 +174,18 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
           lowBattery: (b[8] & GI_LOW_BATT) !== 0,
           flags: b[8],
           fwVer: b[9],
+          blocked: b.length >= 11 ? (b[10] & GI2_BLOCKED) !== 0 : false,
         },
+      };
+    case V2Link.Dist:
+      if (b.length < 7) return null;
+      return {
+        kind: 'dist',
+        gateId: b[1],
+        distCm: u16(b, 2),
+        amp: u16(b, 4),
+        wouldTrigger: (b[6] & 0x01) !== 0,
+        blocked: (b[6] & 0x02) !== 0,
       };
     default:
       return null; // v1 frame or reserved/unknown — not ours
@@ -255,6 +282,11 @@ export function buildStartSignal(target: number, minMs: number, maxMs: number): 
   const a = minMs & 0xffff;
   const b = maxMs & 0xffff;
   return new Uint8Array([V2Cmd.StartSignal, target & 0xff, a & 0xff, a >>> 8, b & 0xff, b >>> 8]);
+}
+
+/** PREVIEW (0x3B, g2) — live distance preview on target gate(s). */
+export function buildPreview(target: number, on: boolean): Uint8Array {
+  return new Uint8Array([V2Cmd.Preview, target & 0xff, on ? 1 : 0]);
 }
 
 /** CLEAR_QUEUE (0x33) — target gate(s) empty the RAM event ring (session start). */
