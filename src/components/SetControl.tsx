@@ -163,10 +163,24 @@ export function SetControl({
       />
     </View>
   );
-  if (!batteries.length) return row;
+  // SOMETHING IN FRONT OF A GATE: its beam has read broken for 3 s (g2 GATE_INFO).
+  // A warning only — it never stops a drill, and it clears itself with the beam.
+  // Worded for both causes: a fence or pole, or an athlete lining up in the beam.
+  const blocked = connected
+    ? v2.gates
+        .filter((g) => g.id != null && g.role != null && v2.hw[g.id]?.blocked)
+        .map((g) => (g.role === 'start' ? 'start' : 'finish'))
+    : [];
+  if (!batteries.length && !blocked.length) return row;
   return (
     <View>
       {row}
+      {blocked.map((r) => (
+        <Text key={r} style={styles.blockedLine} numberOfLines={1}>
+          Something is in front of the {r} gate
+        </Text>
+      ))}
+      {batteries.length ? (
       <Text
         style={styles.batteryLine}
         numberOfLines={1}
@@ -180,6 +194,7 @@ export function SetControl({
           </Text>
         ))}
       </Text>
+      ) : null}
     </View>
   );
 }
@@ -363,6 +378,7 @@ const styles = StyleSheet.create({
   // other pair is untouched.
   batteryLine: { color: '#64748b', fontSize: 11, marginTop: -4, paddingBottom: 2 },
   batteryLow: { color: CAUTION, fontWeight: '700' },
+  blockedLine: { color: CAUTION, fontSize: 12, fontWeight: '600', marginTop: -4, paddingBottom: 2 },
   spacer: { flex: 1 },
   // 48pt: a mid-rep control, pressed one-handed outdoors and sometimes gloved.
   // A BOX RATHER THAN SLOP, for the same reason as History's corner exits: this row

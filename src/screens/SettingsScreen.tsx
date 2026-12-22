@@ -9,8 +9,9 @@
 // Reaction mode returns with the gate buzzer at the PCB respin and will want its
 // own calibration; docs/LATENCY.md is the record of this one.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  AppState,
   Linking,
   Pressable,
   ScrollView,
@@ -23,7 +24,7 @@ import Constants from 'expo-constants';
 
 import { useSettings } from '../settings/SettingsProvider';
 import { NoteWithMore } from '../components/InfoSheet';
-import { CAP2_BUZZER, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
+import { CAP2_BUZZER, CAP2_RANGE_PREVIEW, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
 import { DistanceSlider } from '../components/DistanceSlider';
 import { useV2 } from '../ble/V2Provider';
 import { COLUMN_MAX_WIDTH, topPad, useLayout } from '../layout';
@@ -89,6 +90,26 @@ export default function SettingsScreen({
   const [distStatus, setDistStatus] = useState<
     Record<number, { text: string; tone: 'ok' | 'busy' | 'bad' } | null>
   >({});
+  // LIVE PREVIEW while Settings is on screen and the app is in the foreground —
+  // only for gates whose firmware can (CAP2_RANGE_PREVIEW). The provider stops it
+  // on disconnect and whenever a rep is armed; the gate stops it 5 s after the
+  // app goes quiet.
+  const { setPreviewWanted } = v2;
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => setForeground(st === 'active'));
+    return () => sub.remove();
+  }, []);
+  const anyPreview = roleGates.some((g) => ((v2.hw[g.id as number]?.caps2 ?? 0) & CAP2_RANGE_PREVIEW) !== 0);
+  useEffect(() => {
+    setPreviewWanted(foreground && anyPreview);
+    return () => setPreviewWanted(false);
+  }, [foreground, anyPreview, setPreviewWanted]);
+  const liveFor = (id: number) => {
+    if (((v2.hw[id]?.caps2 ?? 0) & CAP2_RANGE_PREVIEW) === 0) return undefined;
+    const r = v2.preview[id];
+    return r && Date.now() - r.at < 1500 ? { distCm: r.distCm, amp: r.amp } : null;
+  };
   const commitDistance = (gateId: number, cm: number) => {
     setDistStatus((p) => ({ ...p, [gateId]: { text: 'Saving…', tone: 'busy' } }));
     v2.setDetectionDistance(gateId, cm).then((r) =>
@@ -142,6 +163,7 @@ export default function SettingsScreen({
                   onCommit={(cm) => commitDistance(g.id as number, cm)}
                   disabled={timingNow || distStatus[g.id as number]?.tone === 'busy'}
                   status={distStatus[g.id as number] ?? null}
+                reading={timingNow ? undefined : liveFor(g.id as number)}
                 />
               ))}
             </View>

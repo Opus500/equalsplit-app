@@ -9,7 +9,7 @@
 // missed. That stretch is drawn differently and says so when the thumb is in it.
 // Nothing calls the rest "reliable": the datasheet does not promise that either.
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 
 import { CAUTION, FAINT, INK, INTERACTIVE, LINE, SURFACE_2 } from '../theme';
@@ -34,6 +34,7 @@ export function DistanceSlider({
   onCommit,
   disabled,
   status,
+  reading,
 }: {
   label: string;
   /** The value the gate last reported. */
@@ -43,6 +44,10 @@ export function DistanceSlider({
   disabled?: boolean;
   /** One short line under the slider: "Saved on gate", "Saving…", an error. */
   status?: { text: string; tone: 'ok' | 'busy' | 'bad' } | null;
+  /** The gate's live reading (g2 preview), or undefined when the gate cannot
+   *  preview — then nothing is drawn for it. null = preview running, no fresh
+   *  reading yet. */
+  reading?: { distCm: number; amp: number } | null;
 }) {
   const [trackW, setTrackW] = useState(0);
   const [dragCm, setDragCm] = useState<number | null>(null);
@@ -87,6 +92,43 @@ export function DistanceSlider({
   );
 
   const far = shown > DISTANCE_CAUTION_CM;
+
+  // LIVE READING, judged against the value ON THE SLIDER — the same rule the gate
+  // uses (0 < distance <= cutoff), so dragging shows what the new value would do.
+  // 0 is the sensor's "nothing in range" (strength below 100), never 0 m; 65535
+  // strength is the sensor overexposed by sunlight.
+  const sat = reading != null && reading.amp === 65535;
+  const nothing = reading != null && !sat && reading.distCm === 0;
+  const inside = reading != null && !sat && reading.distCm > 0 && reading.distCm <= shown;
+  // Something STAYING inside the cutoff for 2 s is a fixed object (or someone
+  // standing in the lane), not a person passing.
+  const insideSince = useRef<number | null>(null);
+  const [heldInside, setHeldInside] = useState(false);
+  useEffect(() => {
+    if (!inside) {
+      insideSince.current = null;
+      setHeldInside(false);
+      return undefined;
+    }
+    if (insideSince.current == null) insideSince.current = Date.now();
+    const left = 2000 - (Date.now() - insideSince.current);
+    if (left <= 0) {
+      setHeldInside(true);
+      return undefined;
+    }
+    const t = setTimeout(() => setHeldInside(true), left);
+    return () => clearTimeout(t);
+  }, [inside, reading]);
+  const liveText =
+    reading === undefined
+      ? null
+      : reading === null
+        ? 'Reading the sensor…'
+        : sat
+          ? 'Too much sunlight'
+          : nothing
+            ? 'Nothing in range'
+            : `${formatMetres(reading.distCm)}, ${inside ? 'would trigger' : 'clear'}`;
   const cautionLeft = xOf(DISTANCE_CAUTION_CM, trackW) + THUMB / 2;
 
   return (
@@ -124,6 +166,15 @@ export function DistanceSlider({
         <Text style={styles.scaleText}>{formatMetres(DISTANCE_MIN_CM)}</Text>
         <Text style={styles.scaleText}>{formatMetres(DISTANCE_MAX_CM)}</Text>
       </View>
+      {liveText ? (
+        <Text style={[styles.live, inside && styles.liveInside, sat && styles.liveSun]}>{liveText}</Text>
+      ) : null}
+      {heldInside ? (
+        <Text style={styles.farNote}>
+          Something is sitting inside this distance — a fence, wall or pole, or someone standing in
+          the lane. A gate held like this never sees a crossing.
+        </Text>
+      ) : null}
       {far ? (
         <Text style={styles.farNote}>
           Less reliable past 2.5 m, especially with dark clothing or bright sun.
@@ -169,6 +220,9 @@ const styles = StyleSheet.create({
   scale: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -6 },
   scaleText: { color: FAINT, fontSize: 11 },
   farNote: { color: CAUTION, fontSize: 12, lineHeight: 17 },
+  live: { color: '#cbd5e1', fontSize: 13, fontVariant: ['tabular-nums'] },
+  liveInside: { color: INTERACTIVE, fontWeight: '700' },
+  liveSun: { color: CAUTION },
   status: { color: FAINT, fontSize: 12 },
   statusOk: { color: '#86efac' },
   statusBad: { color: '#fca5a5', fontWeight: '600' },
