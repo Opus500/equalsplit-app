@@ -23,6 +23,8 @@ import Constants from 'expo-constants';
 
 import { useSettings } from '../settings/SettingsProvider';
 import { NoteWithMore } from '../components/InfoSheet';
+import { DistanceSlider } from '../components/DistanceSlider';
+import { useV2 } from '../ble/V2Provider';
 import { COLUMN_MAX_WIDTH, topPad, useLayout } from '../layout';
 import { INTERACTIVE } from '../theme';
 
@@ -55,6 +57,35 @@ export default function SettingsScreen({
 }) {
   const { devMode, setDevMode, logStandalone, setLogStandalone } = useSettings();
   const { insets, wide } = useLayout();
+  // DETECTION DISTANCE, per gate. Every gate has the setting (a3 included), so
+  // the section is shown whenever a session is ready and gates have their roles;
+  // without that there is no telling the start gate from the finish gate.
+  const v2 = useV2();
+  const roleGates = v2.ready ? v2.gates.filter((g) => g.id != null && g.role != null) : [];
+  // Not while a rep is armed or running: Settings opens over the timing tabs, and
+  // moving the cutoff mid-run would change what counts as a crossing during it.
+  const timingNow =
+    v2.engineState !== 'idle' ||
+    v2.drillState !== 'idle' ||
+    v2.repeatState !== 'idle' ||
+    v2.restState !== 'idle';
+  const [distStatus, setDistStatus] = useState<
+    Record<number, { text: string; tone: 'ok' | 'busy' | 'bad' } | null>
+  >({});
+  const commitDistance = (gateId: number, cm: number) => {
+    setDistStatus((p) => ({ ...p, [gateId]: { text: 'Saving…', tone: 'busy' } }));
+    v2.setDetectionDistance(gateId, cm).then((r) =>
+      setDistStatus((p) => ({
+        ...p,
+        [gateId]:
+          r === 'confirmed'
+            ? { text: 'Saved on the gate', tone: 'ok' }
+            : r === 'mismatch'
+              ? { text: 'The gate did not take that value. Try again.', tone: 'bad' }
+              : { text: 'No reply from the gate. Check it is on and try again.', tone: 'bad' },
+      })),
+    );
+  };
   // Reset whenever Settings is left: the tab unmounts this screen, so a half-finished
   // tap count cannot survive to surprise someone later.
   const [versionTaps, setVersionTaps] = useState(0);
@@ -79,6 +110,30 @@ export default function SettingsScreen({
           "reconstructed from the event stream" and "app-armed" are all ours. The
           full account — including the B1/B2 caveat, which is the reason to leave it
           off — is in the sheet, unchanged in substance. */}
+      {roleGates.length ? (
+        <Section title="Gates">
+          <Text style={styles.help}>
+            How far from each gate a person counts as crossing it. 1.0 m unless you change it;
+            saved on the gate.
+          </Text>
+          <View style={styles.sliders}>
+            {roleGates.map((g) => (
+              <DistanceSlider
+                key={g.id as number}
+                label={g.role === 'start' ? 'Start gate' : 'Finish gate'}
+                valueCm={g.thresholdCm}
+                onCommit={(cm) => commitDistance(g.id as number, cm)}
+                disabled={timingNow || distStatus[g.id as number]?.tone === 'busy'}
+                status={distStatus[g.id as number] ?? null}
+              />
+            ))}
+          </View>
+          {timingNow ? (
+            <Text style={styles.note}>Finish or cancel the current rep to change these.</Text>
+          ) : null}
+        </Section>
+      ) : null}
+
       <Section title="Runs started at the gate">
         <View style={styles.devRow}>
           <Text style={styles.devLabel}>Save runs started with the gate&apos;s button</Text>
@@ -211,6 +266,7 @@ const styles = StyleSheet.create({
   sectionTitle: { color: '#e2e8f0', fontSize: 16, fontWeight: '700', marginBottom: 8 },
   devRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   devLabel: { color: '#cbd5e1', fontSize: 14, flex: 1 },
+  sliders: { gap: 18 },
   help: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginBottom: 12 },
   debugBtn: {
     marginTop: 12,
