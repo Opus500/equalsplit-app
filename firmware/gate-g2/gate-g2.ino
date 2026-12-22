@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-a2 (v3: battery, buzzer, Luna power saving)"
+#define FW_BUILD "gate-g2-a3 (v3 + distance preview, blocked flag)"
 // PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
 // partitions.csv beside this file - the core copies it over whatever the IDE menu
 // says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the
@@ -109,6 +109,8 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define V2_ARM           0x38   // cmd (bridge only): app timing session armed/disarmed
 #define V2_BEEP          0x39   // cmd (targeted): play a feedback pattern
 #define V2_START_SIGNAL  0x3A   // cmd (targeted): "set ... go", BUZZER_FIRED at go
+#define V2_PREVIEW       0x3B   // cmd (targeted): live distance preview on/off
+#define V2_DIST          0x23   // link: one live distance reading (preview only)
 #define GATE_INFO_VER    1
 
 // caps2 — the new capability byte (STATUS_REPLY[9], GATE_INFO[4]). The a3 caps byte
@@ -118,6 +120,7 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define CAP2_LUNA_LOWPOWER 0x04
 #define CAP2_START_SIGNAL  0x08
 #define CAP2_ARM           0x10
+#define CAP2_RANGE_PREVIEW 0x20   // PREVIEW 0x3B / DIST 0x23, and GATE_INFO[10] BLOCKED
 
 // GATE_INFO / STATUS_REPLY[10] flags.
 #define GI_LOW_BATT    0x01
@@ -128,6 +131,8 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define GI_LUNA_LOW    0x20   // this gate's TF-Luna is in power saving right now
 #define GI_BUZZER_ON   0x40   // feedback beeps enabled
 #define GI_LUNA_WAKING 0x80   // leaving power saving: not yet confirmed back at 250 Hz
+// GATE_INFO [10] flags2 (the [8] flags byte is full)
+#define GI2_BLOCKED    0x01   // the beam has read broken for BLOCKED_HOLD_MS: something is in front
 
 // ===================== GATT (end-state, §3) =================================
 #define UUID_SERVICE  "7E5D0001-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
@@ -250,6 +255,25 @@ unsigned long lunaWakeSentUs = 0, lunaLastFrameUs = 0;
 uint16_t lunaFastRun = 0;          // consecutive frames < 6 ms apart since a wake
 long     lunaLastWakeMs = -1;      // measured PS-off -> sustained 250 Hz, for LOOPSTAT
 unsigned long lunaIdleSinceMs = 0; // when the power-saving conditions last became true
+// last valid data frame, for the preview (detection never reads these)
+uint16_t lunaLastDist = 0, lunaLastAmp = 0;
+bool     lunaHaveFrame = false;
+
+// ===================== g2: distance preview + blocked flag =================
+// Preview: one DIST frame per sensor frame at the 10 Hz power-saving rate, or one
+// every 100 ms at 250 Hz. Runs only while the app refreshes PREVIEW (5 s timeout,
+// so a dead app stops it) and NEVER while anything is timing: timingActive()
+// ends it at once, ARM included.
+unsigned long previewUntilMs = 0, previewLastSentMs = 0;
+const unsigned long PREVIEW_TTL_MS = 5000;
+const unsigned long PREVIEW_PERIOD_MS = 100;
+// Blocked: the beam has read broken, without a clear, for this long. Derived from
+// the detection state itself, so it works at 10 Hz as at 250 Hz. It never touches
+// a run; it is a flag the app shows, and it clears with the first clear.
+unsigned long beamBrokenSinceMs = 0;
+const unsigned long BLOCKED_HOLD_MS = 3000;
+bool     gateBlocked = false;
+uint8_t  lastInfoFlags2 = 0xFF;
 
 // ===================== g2: app session (ARM), peers' info ==================
 bool     appArmSeen = false;       // this phone connection has sent ARM at least once
@@ -455,6 +479,7 @@ void autoOffService(unsigned long nowMs);
 void serialService();
 void markActivity();
 void oledWakeNow();
+void previewService(unsigned long nowMs);
 bool saIsActive();
 
 // ===================== small utilities =====================================
@@ -607,6 +632,9 @@ bool readLuna(int16_t &dist) {
     if (!ok) continue;
     if (kind == 0x59) {
       dist = lunaBuf[2] | (lunaBuf[3] << 8);
+      lunaLastDist = (uint16_t)dist;
+      lunaLastAmp = (uint16_t)(lunaBuf[4] | (lunaBuf[5] << 8));
+      lunaHaveFrame = true;
       lunaOnDataFrame(micros());
       return true;
     }
@@ -683,6 +711,7 @@ void v2BeamDetect(int16_t dist, unsigned long nowUs) {
     v2LastBeam = beam;
     v2EmitLocalEvent(beam ? V2_BEAM_BREAK : V2_BEAM_CLEAR, sharedMicros(), 0);
     markActivity();                                // after the stamp: wakes the OLED
+    beamBrokenSinceMs = beam ? millis() : 0;       // g2: for the blocked flag only
   }
 }
 
@@ -949,6 +978,16 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
       }
       if (fromBle) v2Rebroadcast(f, len);
       break;
+    case V2_PREVIEW:
+      if (len >= 3) {
+        uint8_t tgt = f[1];
+        if (tgt == v2GateId || tgt == GATE_ID_ALL) {
+          if (f[2] && !timingActive(millis())) previewUntilMs = millis() + PREVIEW_TTL_MS;
+          else previewUntilMs = 0;
+        }
+      }
+      if (fromBle) v2Rebroadcast(f, len);
+      break;
     case V2_START_SIGNAL:
       if (len >= 6) {
         uint8_t tgt = f[1];
@@ -996,6 +1035,9 @@ void v2HandleFrame(const uint8_t* f, uint8_t len) {
       break;
     case V2_GATE_INFO:                                   // g2: partner info -> app
       if (len >= 10) notifyEvent(f, len > 16 ? 16 : len);
+      break;
+    case V2_DIST:                                        // g2: partner preview -> app
+      if (len >= 7) notifyEvent(f, 7);
       break;
     case V2_PING_REPLY:
       if (len >= 9) notifyEvent(f, 9);
@@ -1388,7 +1430,7 @@ void extParamsSave() {
   Serial.println("[param] g2 settings persisted");
 }
 uint8_t caps2() {
-  uint8_t c = CAP2_ARM;
+  uint8_t c = CAP2_ARM | CAP2_RANGE_PREVIEW;
   if (lunaLowOk) c |= CAP2_LUNA_LOWPOWER;
   if (hwRev >= 3) c |= CAP2_BATTERY | CAP2_BUZZER | CAP2_START_SIGNAL;
   return c;
@@ -1621,13 +1663,16 @@ void startSignalService(unsigned long nowMs) {
 
 // ===================== g2: GATE_INFO (0x22) ================================
 //   [0] 0x22  [1] ver  [2] gate_id  [3] hw_rev  [4] caps2  [5] battery %
-//   [6..7] battery mV (u16 LE, 0 = none)  [8] flags  [9] fw_ver       (10 bytes)
+//   [6..7] battery mV (u16 LE, 0 = none)  [8] flags  [9] fw_ver
+//   [10] flags2 (bit0 BLOCKED)                                         (11 bytes)
+// Version stays 1: [10] is an append, and readers take v1 fields from a longer frame.
 void sendGateInfo() {
-  uint8_t f[10];
+  uint8_t f[11];
   f[0] = V2_GATE_INFO; f[1] = GATE_INFO_VER; f[2] = v2GateId; f[3] = hwRev;
   f[4] = caps2(); f[5] = (hwRev >= 3) ? battPct : 0xFF;
   f[6] = battMv & 0xFF; f[7] = (battMv >> 8) & 0xFF;
   f[8] = gateInfoFlags(); f[9] = V2_FW_VER;
+  f[10] = gateBlocked ? GI2_BLOCKED : 0;
   esp_now_send(bcastMAC, f, sizeof(f));
   notifyEvent(f, sizeof(f));                      // the app learns the bridge's own info
 }
@@ -1638,10 +1683,13 @@ void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len) {
   peerInfoFlags[i] = f[8]; peerInfoPct[i] = f[5]; peerInfoMs[i] = millis();
 }
 void gateInfoService(unsigned long nowMs) {
+  // blocked: broken and not cleared for BLOCKED_HOLD_MS
+  gateBlocked = v2LastBeam && beamBrokenSinceMs && (nowMs - beamBrokenSinceMs) >= BLOCKED_HOLD_MS;
   uint8_t fl = gateInfoFlags();
-  bool changed = (fl != lastInfoFlags);
+  uint8_t fl2 = gateBlocked ? GI2_BLOCKED : 0;
+  bool changed = (fl != lastInfoFlags) || (fl2 != lastInfoFlags2);
   if (changed || (nowMs - lastInfoMs) >= GATE_INFO_PERIOD_MS) {
-    lastInfoFlags = fl; lastInfoMs = nowMs;
+    lastInfoFlags = fl; lastInfoFlags2 = fl2; lastInfoMs = nowMs;
     sendGateInfo();
     if (changed) infoRepeatDueMs = nowMs + 15;    // one spaced repeat for a change
   } else if (infoRepeatDueMs && (long)(nowMs - infoRepeatDueMs) >= 0) {
@@ -1655,6 +1703,27 @@ void gateInfoService(unsigned long nowMs) {
     markActivity();
   }
   if (appArmed && (nowMs - appArmRefreshMs) > APP_ARM_TTL_MS) appArmed = false;   // app killed
+}
+
+// ===================== g2: distance preview ================================
+//   DIST 0x23: [0] 0x23 [1] gate_id [2..3] distance cm (u16 LE, 0 = nothing in
+//   range: the sensor outputs 0 below strength 100) [4..5] strength (u16 LE,
+//   65535 = overexposed) [6] flags bit0 WOULD_TRIGGER (the detection rule, same
+//   numbers), bit1 BLOCKED                                              (7 bytes)
+void previewService(unsigned long nowMs) {
+  if (!previewUntilMs) return;
+  if (timingActive(nowMs) || (long)(nowMs - previewUntilMs) >= 0) { previewUntilMs = 0; return; }
+  if (!lunaHaveFrame || (nowMs - previewLastSentMs) < PREVIEW_PERIOD_MS) return;
+  previewLastSentMs = nowMs;
+  lunaHaveFrame = false;                           // one reading per sensor frame at 10 Hz
+  uint8_t f[7];
+  f[0] = V2_DIST; f[1] = v2GateId;
+  f[2] = lunaLastDist & 0xFF; f[3] = lunaLastDist >> 8;
+  f[4] = lunaLastAmp & 0xFF;  f[5] = lunaLastAmp >> 8;
+  bool would = (lunaLastDist > 0 && lunaLastDist <= params.thresholdCm);   // == v2BeamDetect's rule
+  f[6] = (would ? 0x01 : 0) | (gateBlocked ? 0x02 : 0);
+  if (bleConnected) notifyEvent(f, sizeof(f));
+  else esp_now_send(bcastMAC, f, sizeof(f));       // the bridge relays it
 }
 
 // ===================== g2: OLED dim/off, auto-off ==========================
@@ -1937,6 +2006,7 @@ void loop() {
   lunaService(now);
   battService(now);
   gateInfoService(now);
+  previewService(now);
   oledService(now);
   serialService();
   autoOffService(now);
