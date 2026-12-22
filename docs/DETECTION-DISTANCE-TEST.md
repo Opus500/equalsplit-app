@@ -36,7 +36,7 @@ Fill in misses out of 10:
 | 3.0 m | | | | |
 | 4.0 m | | | | |
 
-- [ ] **False triggers in the sun** (a break with nobody there): for each one, log the distance and signal strength. With a laptop on the gate's USB, the TF-Luna's raw frames are the evidence. On gate-v3 the live preview shows both. A strength of 65535 means the sensor is overexposed by sunlight.
+- [ ] **False triggers in the sun** (a break with nobody there): for each one, log the distance and signal strength. **a3 cannot show either**: it prints no sensor readings on serial and discards strength. On an a3 pair, note the time, cutoff, sun angle and lane, and repeat the sun tests later on gate-g2-b1, whose live preview shows both. A strength of 65535 means the sensor is overexposed by sunlight.
 - [ ] Something sitting inside the cutoff (a fence, wall or pole behind the lane): note the cutoff at which it starts to block the gate. A gate held "broken" never reports a crossing, so drills don't start.
 
 ## Timing unchanged at the default
