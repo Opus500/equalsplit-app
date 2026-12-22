@@ -920,6 +920,30 @@ console.log('\n6. THE SCREEN FITS THE DEVICE IT IS ON');
     /accessibilityLabel=\{\s*orphans > 0\s*\?/.test(roster));
 }
 
+console.log('\n8. EACH GATE\u2019S DETECTION DISTANCE IS SETTABLE, AND SAVED ON THE GATE');
+{
+  // The cutoff has been a per-gate param since f2 (SET_PARAM 0x0003, persisted),
+  // so this ships in an app update with no firmware change, a3 gates included.
+  const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
+  truthy('the Gates section appears for any ready session with roles',
+    /const roleGates = v2\.ready \? v2\.gates\.filter\(\(g\) => g\.id != null && g\.role != null\) : \[\];/.test(settingsC));
+  truthy('with one slider per gate, named by role',
+    /roleGates\.map\(\(g\) => \(\s*<DistanceSlider/.test(settingsC) && /'Start gate' : 'Finish gate'/.test(settingsC));
+  check('and no firmware capability gates it', /caps2|CAP2_/.test(settingsC), false);
+  truthy('locked while anything is timing', /disabled=\{timingNow \|\|/.test(settingsC));
+  const sl = code(join(SRC, 'components', 'DistanceSlider.tsx'));
+  truthy('range 0.3 to 4 m, default 1 m',
+    /DISTANCE_MIN_CM = 30;/.test(sl) && /DISTANCE_MAX_CM = 400;/.test(sl) && /DISTANCE_DEFAULT_CM = 100;/.test(sl));
+  truthy('the far stretch is marked from 2.5 m', /DISTANCE_CAUTION_CM = 250;/.test(sl) && /styles\.caution/.test(sl));
+  truthy('with Louis\u2019s wording', /Less reliable past 2\.5 m, especially with dark clothing or bright sun\./.test(sl));
+  check('and nothing calls the rest reliable', /[^s]reliable(?! past)/i.test(sl.replace(/Less reliable past/g, '')), false);
+  truthy('it commits on release, not on every move', /onPanResponderRelease[\s\S]{0,160}onCommit\(cm\)/.test(sl));
+  const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
+  truthy('the value is saved on the gate', /buildSetParam\(gateId, PARAM_THRESHOLD_CM, want, true\)/.test(prov));
+  truthy('and confirmed only by a status that arrived after the write',
+    /st != null && st\.receivedAt > writeAt \? st : undefined/.test(prov));
+}
+
 console.log('\n=============================');
 console.log(
   failures === 0
