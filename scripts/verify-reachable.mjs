@@ -929,7 +929,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   const setc = code(join(SRC, 'components', 'SetControl.tsx'));
   truthy('the battery line lists only gates that report battery sense',
     /\(h\.caps2 & CAP2_BATTERY\) !== 0 && h\.batteryPct != null/.test(setc));
-  truthy('and without one the header is the row it always was', /if \(!batteries\.length\) return row;/.test(setc));
+  truthy('and without one the header is the row it always was', /if \(!batteries\.length && !blocked\.length\) return row;/.test(setc));
   check('no placeholder percentage is ever drawn', /--%|'—%'|\?\?\s*'--'/.test(setc), false);
 
   const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
@@ -1036,6 +1036,40 @@ console.log('\n8. EACH GATE\u2019S DETECTION DISTANCE IS SETTABLE, AND SAVED ON 
   truthy('the value is saved on the gate', /buildSetParam\(gateId, PARAM_THRESHOLD_CM, want, true\)/.test(prov));
   truthy('and confirmed only by a status that arrived after the write',
     /st != null && st\.receivedAt > writeAt \? st : undefined/.test(prov));
+}
+
+console.log('\n9. THE LIVE DISTANCE PREVIEW NEVER RUNS WHILE TIMING; THE BLOCKED WARNING NEVER STOPS ONE');
+{
+  const fw = code(join(ROOT, 'firmware', 'gate-g2', 'gate-g2.ino'));
+  const a3 = code(join(ROOT, 'firmware', 'gate-g1', 'gate-g1.ino'));
+  const rule = /bool beam = \(dist > 0 && dist <= \(int\)params\.thresholdCm\);/;
+  truthy('detection is the a3 rule, unchanged', rule.test(fw) && rule.test(a3));
+  truthy('the preview judges a reading by that same rule',
+    /bool would = \(lunaLastDist > 0 && lunaLastDist <= params\.thresholdCm\);/.test(fw));
+  truthy('the gate refuses a preview while anything is timing', /if \(f\[2\] && !timingActive\(millis\(\)\)\) previewUntilMs/.test(fw));
+  truthy('and ends one the moment timing starts', /if \(timingActive\(nowMs\) \|\| \(long\)\(nowMs - previewUntilMs\) >= 0\) \{ previewUntilMs = 0; return; \}/.test(fw));
+  truthy('a preview the app stops refreshing dies on the gate', /PREVIEW_TTL_MS = 5000;/.test(fw));
+  truthy('at most 10 readings a second', /PREVIEW_PERIOD_MS = 100;/.test(fw));
+  truthy('blocked is read from the detection state, so it works at 10 Hz',
+    /gateBlocked = v2LastBeam && beamBrokenSinceMs && \(nowMs - beamBrokenSinceMs\) >= BLOCKED_HOLD_MS;/.test(fw));
+  check('and the blocked flag touches no run', /gateBlocked[^;\n]*sa(Go|OnEvent)|if \(gateBlocked\)[^\n]*(saGo|return)/.test(fw), false);
+
+  const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
+  truthy('the app runs the preview only while nothing is timing',
+    /const previewOn = previewWanted && connected && phase === 'ready' && !sessionActive;/.test(prov));
+  truthy('and refreshes it inside the gate\u2019s timeout', /const t = setInterval\(send, 2000\);/.test(prov));
+  const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
+  truthy('Settings wants it only in the foreground, and drops it when closed',
+    /setPreviewWanted\(foreground && anyPreview\);\s*return \(\) => setPreviewWanted\(false\);/.test(settingsC));
+  truthy('a gate without the capability shows no live line',
+    /if \(\(\(v2\.hw\[id\]\?\.caps2 \?\? 0\) & CAP2_RANGE_PREVIEW\) === 0\) return undefined;/.test(settingsC));
+  const sl = code(join(SRC, 'components', 'DistanceSlider.tsx'));
+  truthy('0 means nothing in range, never 0 m', /reading\.distCm === 0/.test(sl) && /'Nothing in range'/.test(sl));
+  truthy('strength 65535 says too much sunlight', /reading\.amp === 65535/.test(sl) && /'Too much sunlight'/.test(sl));
+  truthy('something held inside the cutoff for 2 s is called out', /2000 - \(Date\.now\(\) - insideSince\.current\)/.test(sl));
+  const setc = code(join(SRC, 'components', 'SetControl.tsx'));
+  truthy('the blocked warning is worded for both causes', /Something is in front of the \{r\} gate/.test(setc));
+  check('and stops nothing', /blocked[\s\S]{0,80}(resetEngine|cancelDrill|cancel)/.test(setc), false);
 }
 
 console.log('\n=============================');

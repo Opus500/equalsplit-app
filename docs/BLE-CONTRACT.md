@@ -684,3 +684,18 @@ timing, and auto-off never fires then.
 later OTA, 128 KB SPIFFS). NVS and otadata are at the default table's offsets, so the hardware
 revision and every setting survive the switch unless the upload erases flash. The sketch refuses
 to compile unless Tools > Partition Scheme is also Minimal SPIFFS (it sets the size check).
+
+**g2-a3: live distance preview and the blocked flag.**
+- `caps2` bit5 `RANGE_PREVIEW`.
+- `PREVIEW` (`0x3B`, `target:u8, on:u8`, relayed): the gate sends `DIST` frames until 5 s after the
+  last refresh (the app refreshes every 2 s). Refused, and ended at once, whenever anything is
+  timing (`timingActive`, ARM included).
+- `DIST` (`0x23`, link, 7 bytes): `[1] gate_id [2..3] distance cm (0 = nothing in range — the
+  sensor outputs 0 below strength 100) [4..5] strength (65535 = overexposed) [6] bit0
+  WOULD_TRIGGER (the detection rule at the gate's cutoff), bit1 BLOCKED`. At most 10 a second: one
+  per sensor frame at the 10 Hz power-saving rate, one per 100 ms at 250 Hz. Relayed by a g2 bridge;
+  an a3 bridge drops it.
+- `GATE_INFO` gains `[10] flags2`, bit0 `BLOCKED`: the beam has read broken for 3 s with no clear.
+  Version stays 1 (an append). Derived from the detection state, so it works at 10 Hz. It changes
+  nothing about timing and clears with the next clear.
+- Detection itself is unchanged: `0 < distance <= cutoff`.

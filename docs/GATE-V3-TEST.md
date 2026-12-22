@@ -1,6 +1,6 @@
 # Gate v3 (gate-g2): bench test checklist
 
-Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-a2`. App: branch `feature/gate-v3`.
+Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-a3`. App: branch `feature/gate-v3`.
 None of this has run on hardware yet. Every line is something to observe, not something known.
 
 Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
@@ -77,3 +77,17 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 - Deep-sleep current
 - Sunlight range at 250 Hz
 - Timing accuracy against a3
+
+## 8. Live distance preview and "Something is in front of the gate"
+The detection-distance slider and its outdoor tests are in `DETECTION-DISTANCE-TEST.md`.
+- [ ] Settings → Gates, both gates on g2: each slider shows a live line within a second ("2.4 m, clear" / "0.8 m, would trigger"), about 10 updates a second, for the gate the phone **is** and **is not** connected to.
+- [ ] Point a gate at open sky: "Nothing in range". In direct low sun into the lens: "Too much sunlight" (strength 65535).
+- [ ] Drag the slider past a wall: the line flips to "would trigger" as the thumb passes the wall's distance, before release.
+- [ ] Leave something inside the cutoff for 2 s: the "Something is sitting inside this distance" note appears, and goes when it is moved.
+- [ ] Close Settings / background the app / disconnect: `LOOPSTAT` and the serial show the preview stop within 5 s. Kill the app with Settings open: the gate stops by itself within 5 s.
+- [ ] With Settings open, start a rep from the Timer underneath (open Settings over it after arming): the preview stops at once, the sliders lock, and the sensors are confirmed at 250 Hz before the rep arms.
+- [ ] With the gates in power saving (10 Hz): the preview still updates (about 10 a second).
+- [ ] Stand in the start gate's beam for 3 s on the Timer or Modes tab: "Something is in front of the start gate" appears under the gate header; step out and it clears. Same for the finish gate. It must never cancel or block a rep — arm and run through while it shows.
+- [ ] Same test with the gates in power saving (10 Hz).
+- [ ] An a3 gate in the pair: no live line for it, the slider still works, no warning for it.
+- [ ] Old app + g2-a3: works as today (no preview is ever started).

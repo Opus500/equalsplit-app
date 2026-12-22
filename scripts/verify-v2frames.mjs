@@ -102,7 +102,7 @@ console.log('\n4. NEW app + g2 firmware: the tail and GATE_INFO are read');
   check('GATE_INFO parses', g?.kind, 'gateInfo');
   check('its fields', g.hw, {
     hwRev: 3, caps2: caps2v3, batteryPct: 82, batteryMv: 0x0f10, lowBattery: true,
-    flags: C.GI_LOW_BATT | C.GI_PHONE, fwVer: 4,
+    flags: C.GI_LOW_BATT | C.GI_PHONE, fwVer: 4, blocked: false,
   });
   check('a rev-2 GATE_INFO says battery not sensed',
     NEW.parseV2Frame(new Uint8Array([0x22, 1, 1, 2, C.CAP2_ARM, 0xff, 0, 0, 0, 4])).hw.batteryPct, null);
@@ -147,6 +147,21 @@ console.log('\n6. the start-signal run: the clock starts when the sound REACHES 
   const wr = w.ingest(brk(2, 0x0000_1000));
   check('across the 71.6-min micros wrap', wr.totalMs, Math.round((0x1000 + 0x100) / 1000));
   check('an unsynced finish gate is reported, not hidden', wr.synced, false);
+}
+
+console.log('\n7. live distance preview and the blocked flag (g2-a3)');
+{
+  const dist = new Uint8Array([0x23, 1, 0x58, 0x02, 0x10, 0x27, 0x03]); // 600 cm, amp 10000, trigger+blocked
+  check('the old app ignores DIST', OLD.parseV2Frame(dist), null);
+  const d = NEW.parseV2Frame(dist);
+  check('the new app reads it', { k: d.kind, g: d.gateId, c: d.distCm, a: d.amp, w: d.wouldTrigger, b: d.blocked },
+    { k: 'dist', g: 1, c: 600, a: 10000, w: true, b: true });
+  check('a short DIST is refused', NEW.parseV2Frame(dist.slice(0, 6)), null);
+  check('a 10-byte GATE_INFO (g2-a1/a2) is not blocked', NEW.parseV2Frame(gateInfo).hw.blocked, false);
+  check('an 11-byte one carries the flag',
+    NEW.parseV2Frame(new Uint8Array([...gateInfo, C.GI2_BLOCKED])).hw.blocked, true);
+  check('and the old app still ignores GATE_INFO of any length', OLD.parseV2Frame(new Uint8Array([...gateInfo, 1])), null);
+  check('PREVIEW on', Array.from(NEW.buildPreview(0xff, true)), [0x3b, 0xff, 1]);
 }
 
 console.log('\n=============================');
