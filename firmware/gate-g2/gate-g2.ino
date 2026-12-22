@@ -25,7 +25,10 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-a3 (v3 + distance preview, blocked flag)"
+#define FW_BUILD "gate-g2-b1 (v3 + distance preview, blocked flag)"
+// Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
+// g2 bench builds are b1, b2, ... so they never read as the field firmware.
+// (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
 // PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
 // partitions.csv beside this file - the core copies it over whatever the IDE menu
 // says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the

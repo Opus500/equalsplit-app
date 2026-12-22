@@ -685,7 +685,7 @@ later OTA, 128 KB SPIFFS). NVS and otadata are at the default table's offsets, s
 revision and every setting survive the switch unless the upload erases flash. The sketch refuses
 to compile unless Tools > Partition Scheme is also Minimal SPIFFS (it sets the size check).
 
-**g2-a3: live distance preview and the blocked flag.**
+**gate-g2-b1: live distance preview and the blocked flag.**
 - `caps2` bit5 `RANGE_PREVIEW`.
 - `PREVIEW` (`0x3B`, `target:u8, on:u8`, relayed): the gate sends `DIST` frames until 5 s after the
   last refresh (the app refreshes every 2 s). Refused, and ended at once, whenever anything is
