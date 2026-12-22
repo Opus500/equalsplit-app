@@ -933,7 +933,10 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   check('no placeholder percentage is ever drawn', /--%|'—%'|\?\?\s*'--'/.test(setc), false);
 
   const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
-  truthy('the Gates section exists only when a gate has a buzzer', /\{hasBuzzer \? \(\s*<Section title="Gates">/.test(settingsC));
+  // One Gates section: the distance sliders for any ready session, the buzzer
+  // controls only for a gate that has a buzzer.
+  truthy('the buzzer controls exist only when a gate has a buzzer',
+    /\{hasBuzzer \? \(\s*<View style=\{roleGates\.length \? styles\.gatesGap : undefined\}>/.test(settingsC));
   truthy('hasBuzzer is read from caps2', /const hasBuzzer = v2\.connected && hwList\.some\(\(h\) => \(h\.caps2 & CAP2_BUZZER\) !== 0\)/.test(settingsC));
   truthy('the start-signal switch only when a gate can do it', /\{hasStartSignal \? \(/.test(settingsC));
 
@@ -1007,6 +1010,32 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('with NVS at the default table’s offset and size, so HWREV and settings survive',
     /nvs,\s*data,\s*nvs,\s*0x9000,\s*0x5000/.test(parts));
   truthy('and a build on the wrong menu stops', /#ifndef ARDUINO_PARTITION_min_spiffs\s*#error/.test(fw));
+}
+
+console.log('\n8. EACH GATE\u2019S DETECTION DISTANCE IS SETTABLE, AND SAVED ON THE GATE');
+{
+  // The cutoff has been a per-gate param since f2 (SET_PARAM 0x0003, persisted),
+  // so this ships in an app update with no firmware change, a3 gates included.
+  const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
+  truthy('the Gates section appears for any ready session with roles',
+    /const roleGates = v2\.ready \? v2\.gates\.filter\(\(g\) => g\.id != null && g\.role != null\) : \[\];/.test(settingsC));
+  truthy('with one slider per gate, named by role',
+    /roleGates\.map\(\(g\) => \(\s*<DistanceSlider/.test(settingsC) && /'Start gate' : 'Finish gate'/.test(settingsC));
+  const distPart = settingsC.slice(settingsC.indexOf('{roleGates.length ? ('), settingsC.indexOf('{hasBuzzer ? ('));
+  truthy('the distance part was found', distPart.length > 200);
+  check('and no firmware capability gates it', /caps2|CAP2_|hasBuzzer/.test(distPart), false);
+  truthy('locked while anything is timing', /disabled=\{timingNow \|\|/.test(settingsC));
+  const sl = code(join(SRC, 'components', 'DistanceSlider.tsx'));
+  truthy('range 0.3 to 4 m, default 1 m',
+    /DISTANCE_MIN_CM = 30;/.test(sl) && /DISTANCE_MAX_CM = 400;/.test(sl) && /DISTANCE_DEFAULT_CM = 100;/.test(sl));
+  truthy('the far stretch is marked from 2.5 m', /DISTANCE_CAUTION_CM = 250;/.test(sl) && /styles\.caution/.test(sl));
+  truthy('with Louis\u2019s wording', /Less reliable past 2\.5 m, especially with dark clothing or bright sun\./.test(sl));
+  check('and nothing calls the rest reliable', /[^s]reliable(?! past)/i.test(sl.replace(/Less reliable past/g, '')), false);
+  truthy('it commits on release, not on every move', /onPanResponderRelease[\s\S]{0,160}onCommit\(cm\)/.test(sl));
+  const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
+  truthy('the value is saved on the gate', /buildSetParam\(gateId, PARAM_THRESHOLD_CM, want, true\)/.test(prov));
+  truthy('and confirmed only by a status that arrived after the write',
+    /st != null && st\.receivedAt > writeAt \? st : undefined/.test(prov));
 }
 
 console.log('\n=============================');

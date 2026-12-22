@@ -43,6 +43,7 @@ import {
   type GateHw,
   type SignalRun,
   type SignalState,
+  PARAM_THRESHOLD_CM,
   type V2Frame,
   type V2Run,
   type StandaloneRun,
@@ -121,6 +122,9 @@ export type Comparison = {
 
 type StatusView = {
   gateId: number;
+  /** perfNow() when this status arrived — so a read-back can be told apart from
+   *  a status that was already sitting here before a write. */
+  receivedAt: number;
   thresholdCm: number;
   queueDepth: number;
   fwVer: number;
@@ -218,6 +222,11 @@ export type V2ContextValue = {
   beep: (pattern: number) => void;
   /** Feedback beeps on/off on every gate, persisted on the gate. */
   setBuzzerEnabled: (on: boolean) => Promise<void>;
+  /** Set one gate's detection distance (cm) and confirm it by reading the gate's
+   *  status back. Saved on the gate (SET_PARAM 0x0003, persist), so it survives a
+   *  restart. Works on a3 firmware as well as later builds, and on the gate the
+   *  phone is not connected to (the bridge relays targeted commands). */
+  setDetectionDistance: (gateId: number, cm: number) => Promise<'confirmed' | 'mismatch' | 'no-reply'>;
 };
 
 const V2Context = createContext<V2ContextValue | null>(null);
@@ -494,6 +503,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         case 'status':
           statusesRef.current[f.gateId] = {
             gateId: f.gateId,
+            receivedAt: atMs,
             thresholdCm: f.thresholdCm,
             queueDepth: f.queueDepth,
             fwVer: f.fwVer,
@@ -1200,6 +1210,46 @@ export function V2Provider({ children }: { children: ReactNode }) {
     [sendFrame],
   );
 
+  // DETECTION DISTANCE. ESP-NOW is unacked, and the gate that is not the bridge
+  // only hears this through a relay, so success is decided by READING IT BACK: a
+  // status from that gate that arrived after the write and carries the new value.
+  // Up to three attempts, ~1.2 s each.
+  const setDetectionDistance = useCallback(
+    async (gateId: number, cm: number): Promise<'confirmed' | 'mismatch' | 'no-reply'> => {
+      const want = Math.round(cm);
+      let last: StatusView | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const writeAt = perfNow();
+        try {
+          await sendFrame(buildSetParam(gateId, PARAM_THRESHOLD_CM, want, true));
+          await delay(60);
+          await sendFrame(buildGetStatus(gateId));
+        } catch {
+          return 'no-reply';
+        }
+        const fresh = () => {
+          const st = statusesRef.current[gateId];
+          return st != null && st.receivedAt > writeAt ? st : undefined;
+        };
+        await waitFor(() => fresh()?.thresholdCm === want, 1200);
+        last = fresh();
+        if (last?.thresholdCm === want) {
+          rebuildGates();
+          pushLog(`gate ${gateId} detection distance ${want} cm confirmed`);
+          return 'confirmed';
+        }
+      }
+      rebuildGates();
+      pushLog(
+        last
+          ? `gate ${gateId} reports ${last.thresholdCm} cm after asking for ${want} cm`
+          : `gate ${gateId}: no status after setting ${want} cm`,
+      );
+      return last ? 'mismatch' : 'no-reply';
+    },
+    [sendFrame, waitFor, rebuildGates, pushLog],
+  );
+
   const value: V2ContextValue = {
     active,
     retain,
@@ -1262,6 +1312,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     cancelSignal,
     beep,
     setBuzzerEnabled,
+    setDetectionDistance,
   };
 
   return <V2Context.Provider value={value}>{children}</V2Context.Provider>;

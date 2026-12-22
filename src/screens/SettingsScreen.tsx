@@ -23,8 +23,9 @@ import Constants from 'expo-constants';
 
 import { useSettings } from '../settings/SettingsProvider';
 import { NoteWithMore } from '../components/InfoSheet';
-import { useV2 } from '../ble/V2Provider';
 import { CAP2_BUZZER, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
+import { DistanceSlider } from '../components/DistanceSlider';
+import { useV2 } from '../ble/V2Provider';
 import { COLUMN_MAX_WIDTH, topPad, useLayout } from '../layout';
 import { INTERACTIVE } from '../theme';
 
@@ -74,6 +75,34 @@ export default function SettingsScreen({
   const hasStartSignal = v2.connected && hwList.some((h) => (h.caps2 & CAP2_START_SIGNAL) !== 0);
   const beepsOn = hwList.some((h) => (h.caps2 & CAP2_BUZZER) !== 0 && (h.flags & GI_BUZZER_ON) !== 0);
   const { insets, wide } = useLayout();
+  // DETECTION DISTANCE, per gate. Every gate has the setting (a3 included), so
+  // the section is shown whenever a session is ready and gates have their roles;
+  // without that there is no telling the start gate from the finish gate.
+  const roleGates = v2.ready ? v2.gates.filter((g) => g.id != null && g.role != null) : [];
+  // Not while a rep is armed or running: Settings opens over the timing tabs, and
+  // moving the cutoff mid-run would change what counts as a crossing during it.
+  const timingNow =
+    v2.engineState !== 'idle' ||
+    v2.drillState !== 'idle' ||
+    v2.repeatState !== 'idle' ||
+    v2.restState !== 'idle';
+  const [distStatus, setDistStatus] = useState<
+    Record<number, { text: string; tone: 'ok' | 'busy' | 'bad' } | null>
+  >({});
+  const commitDistance = (gateId: number, cm: number) => {
+    setDistStatus((p) => ({ ...p, [gateId]: { text: 'Saving…', tone: 'busy' } }));
+    v2.setDetectionDistance(gateId, cm).then((r) =>
+      setDistStatus((p) => ({
+        ...p,
+        [gateId]:
+          r === 'confirmed'
+            ? { text: 'Saved on the gate', tone: 'ok' }
+            : r === 'mismatch'
+              ? { text: 'The gate did not take that value. Try again.', tone: 'bad' }
+              : { text: 'No reply from the gate. Check it is on and try again.', tone: 'bad' },
+      })),
+    );
+  };
   // Reset whenever Settings is left: the tab unmounts this screen, so a half-finished
   // tap count cannot survive to surprise someone later.
   const [versionTaps, setVersionTaps] = useState(0);
@@ -94,74 +123,103 @@ export default function SettingsScreen({
       ) : null}
       <Text style={styles.title}>Settings</Text>
 
-      {/* THE ONE SETTING A COACH SEES, so it speaks their language. "B1", "Mode-1",
-          "reconstructed from the event stream" and "app-armed" are all ours. The
-          full account — including the B1/B2 caveat, which is the reason to leave it
-          off — is in the sheet, unchanged in substance. */}
-      {hasBuzzer ? (
+      {/* GATES: the detection distance for any ready session (every firmware has
+          it), then the buzzer settings for gates that have one (v3 boards). */}
+      {roleGates.length || hasBuzzer ? (
         <Section title="Gates">
-          <View style={styles.devRow}>
-            <Text style={styles.devLabel}>Beeps on the gate</Text>
-            <Switch
-              value={beepsOn}
-              onValueChange={(on) => void v2.setBuzzerEnabled(on).catch(() => {})}
-              trackColor={{ false: '#243042', true: '#1d4ed8' }}
-              thumbColor="#e2e8f0"
-            />
-          </View>
-          <Text style={styles.note}>
-            A short beep when a run is armed and when it finishes, and a warning when a battery is
-            low. Saved on the gates.
-          </Text>
-          {hasStartSignal ? (
+          {roleGates.length ? (
             <>
-              <View style={[styles.devRow, { marginTop: 14 }]}>
-                <Text style={styles.devLabel}>Start signal on the Timer</Text>
-                <Switch
-                  value={startSignal}
-                  onValueChange={setStartSignal}
-                  trackColor={{ false: '#243042', true: '#1d4ed8' }}
-                  thumbColor="#e2e8f0"
+            <Text style={styles.help}>
+              How far from each gate a person counts as crossing it. 1.0 m unless you change it;
+              saved on the gate.
+            </Text>
+            <View style={styles.sliders}>
+              {roleGates.map((g) => (
+                <DistanceSlider
+                  key={g.id as number}
+                  label={g.role === 'start' ? 'Start gate' : 'Finish gate'}
+                  valueCm={g.thresholdCm}
+                  onCommit={(cm) => commitDistance(g.id as number, cm)}
+                  disabled={timingNow || distStatus[g.id as number]?.tone === 'busy'}
+                  status={distStatus[g.id as number] ?? null}
                 />
-              </View>
-              <Text style={styles.note}>
-                The start gate beeps &ldquo;set&rdquo;, waits a random moment, then beeps
-                &ldquo;go&rdquo;. The time runs from the go beep, so it includes the
-                athlete&apos;s reaction.
-              </Text>
-              {startSignal ? (
-                <View style={[styles.devRow, { marginTop: 10 }]}>
-                  <Text style={styles.devLabel}>Athlete to start gate</Text>
-                  <View style={styles.distRow}>
-                    <Pressable
-                      onPress={() => setSoundDistanceM(soundDistanceM - 0.5)}
-                      style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
-                      accessibilityLabel="Closer"
-                    >
-                      <Text style={styles.distBtnText}>−</Text>
-                    </Pressable>
-                    <Text style={styles.distVal}>{soundDistanceM.toFixed(1)} m</Text>
-                    <Pressable
-                      onPress={() => setSoundDistanceM(soundDistanceM + 0.5)}
-                      style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
-                      accessibilityLabel="Further"
-                    >
-                      <Text style={styles.distBtnText}>＋</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
-              {startSignal ? (
-                <Text style={styles.note}>
-                  Sound takes {(soundDistanceM * SOUND_MS_PER_M).toFixed(1)} ms to reach the athlete
-                  at this distance; that is taken off every start-signal time.
-                </Text>
-              ) : null}
+              ))}
+            </View>
+            {timingNow ? (
+              <Text style={styles.note}>Finish or cancel the current rep to change these.</Text>
+            ) : null}
             </>
+          ) : null}
+          {hasBuzzer ? (
+            <View style={roleGates.length ? styles.gatesGap : undefined}>
+            <View style={styles.devRow}>
+              <Text style={styles.devLabel}>Beeps on the gate</Text>
+              <Switch
+                value={beepsOn}
+                onValueChange={(on) => void v2.setBuzzerEnabled(on).catch(() => {})}
+                trackColor={{ false: '#243042', true: '#1d4ed8' }}
+                thumbColor="#e2e8f0"
+              />
+            </View>
+            <Text style={styles.note}>
+              A short beep when a run is armed and when it finishes, and a warning when a battery is
+              low. Saved on the gates.
+            </Text>
+            {hasStartSignal ? (
+              <>
+                <View style={[styles.devRow, { marginTop: 14 }]}>
+                  <Text style={styles.devLabel}>Start signal on the Timer</Text>
+                  <Switch
+                    value={startSignal}
+                    onValueChange={setStartSignal}
+                    trackColor={{ false: '#243042', true: '#1d4ed8' }}
+                    thumbColor="#e2e8f0"
+                  />
+                </View>
+                <Text style={styles.note}>
+                  The start gate beeps &ldquo;set&rdquo;, waits a random moment, then beeps
+                  &ldquo;go&rdquo;. The time runs from the go beep, so it includes the
+                  athlete&apos;s reaction.
+                </Text>
+                {startSignal ? (
+                  <View style={[styles.devRow, { marginTop: 10 }]}>
+                    <Text style={styles.devLabel}>Athlete to start gate</Text>
+                    <View style={styles.distRow}>
+                      <Pressable
+                        onPress={() => setSoundDistanceM(soundDistanceM - 0.5)}
+                        style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
+                        accessibilityLabel="Closer"
+                      >
+                        <Text style={styles.distBtnText}>−</Text>
+                      </Pressable>
+                      <Text style={styles.distVal}>{soundDistanceM.toFixed(1)} m</Text>
+                      <Pressable
+                        onPress={() => setSoundDistanceM(soundDistanceM + 0.5)}
+                        style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
+                        accessibilityLabel="Further"
+                      >
+                        <Text style={styles.distBtnText}>＋</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+                {startSignal ? (
+                  <Text style={styles.note}>
+                    Sound takes {(soundDistanceM * SOUND_MS_PER_M).toFixed(1)} ms to reach the athlete
+                    at this distance; that is taken off every start-signal time.
+                  </Text>
+                ) : null}
+              </>
+            ) : null}
+            </View>
           ) : null}
         </Section>
       ) : null}
 
+      {/* THE ONE SETTING A COACH SEES, so it speaks their language. "B1", "Mode-1",
+          "reconstructed from the event stream" and "app-armed" are all ours. The
+          full account — including the B1/B2 caveat, which is the reason to leave it
+          off — is in the sheet, unchanged in substance. */}
       <Section title="Runs started at the gate">
         <View style={styles.devRow}>
           <Text style={styles.devLabel}>Save runs started with the gate&apos;s button</Text>
@@ -299,6 +357,8 @@ const styles = StyleSheet.create({
   distVal: { color: '#e2e8f0', fontSize: 15, fontWeight: '700', minWidth: 54, textAlign: 'center', fontVariant: ['tabular-nums'] },
   devRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   devLabel: { color: '#cbd5e1', fontSize: 14, flex: 1 },
+  sliders: { gap: 18 },
+  gatesGap: { marginTop: 22 },
   help: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginBottom: 12 },
   debugBtn: {
     marginTop: 12,
