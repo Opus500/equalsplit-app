@@ -191,6 +191,8 @@ export function buildSetParam(
   return f;
 }
 
+/** param_id: detection distance in cm (a3+; firmware clamps 10–800, default 100). */
+export const PARAM_THRESHOLD_CM = 0x0003;
 /** param_id: radio set 1–3 → ch1/6/11 (g1, always-persist, reboot-to-apply). */
 export const PARAM_SET_NUMBER = 0x0009;
 /** param_id 0: restore ALL params to defaults, clearing NVS (Set 1 on next boot). */
