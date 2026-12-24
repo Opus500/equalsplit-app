@@ -15,7 +15,7 @@ Each is its own commit, so any one can be dropped.
 | 1 | The display is sent in 16 pieces, and the sensor is read between them | a3 sent it in one block of at least 27 ms. A crossing during a redraw was stamped when the redraw ended | Splits more than 5 ms out with a display on the finish gate: a3 23–37%, depending on the setup; a4 under 1% |
 | 2 | Every 10 s, the gate keeps the best clock reading of the last 10 s | a3 threw its best reading away and took the next one, however delayed | Worst clock error: a3 13 ms, a4 0.5 ms |
 | 3 | A gate follows its partner at once when the partner's clock restarts | After a battery swap, a3 kept using the old clock while calling itself synced | Time on the old clock: a3 up to 4 s, a4 under 1 s |
-| 4 | Clock readings are accepted only from the gate that keeps time | A spare gate that has just started believes it keeps time. Change 3 alone would follow it | Without this, change 3 threw the clock out by over 20 s. With it, 0.4 ms |
+| 4 | Clock readings are accepted only from the gate that keeps time | A third gate on the same set believes, for its first few seconds, that it keeps time. a3 could follow it, and change 3 alone would do so more often | Switched on at 40 different moments: a3 13 times wrong, by up to 30 s for up to 10 s; a4 never out by more than 0.5 ms |
 | 5 | A message arriving between two clock reads no longer looks 49 days old | The partner seemed to vanish, and a gate armed with B1 disarmed itself | 2 minutes armed with a busy partner: a3 dropped 4 times, a4 never |
 | 6 | Phone commands wait in a queue of 11 | a3 held one. A second command arriving during a redraw replaced the first | Four commands sent together: a3 lost the first, a4 ran them all |
 | 7 | If the sensor drops below 200 readings a second for two seconds, it is told to go back to 250 | The sensor restarts at 100 a second after a power dip. a3 set the speed once, at boot | Sensor reset to 100: a3 stayed there, a4 fixed it within 4 s |
@@ -52,6 +52,6 @@ It compiles for the ESP32 at 1,203,584 bytes, 91% of the default app space.
 4. To go back, flash a3 the same way. Saved settings survive in both directions.
 
 ## Checks
-`node scripts/verify-firmware.mjs firmware/gate-g1/gate-g1.ino` runs 24 scenarios (it needs a C++
+`node scripts/verify-firmware.mjs firmware/gate-g1/gate-g1.ino` runs 24 scenarios, of which a3 fails 11 (it needs a C++
 compiler: `pip install ziglang`). a4 passes all of them. Undoing any one of the seven changes makes
 at least one scenario fail. `node scripts/sim-splits.mjs` measures split errors over every setup.
