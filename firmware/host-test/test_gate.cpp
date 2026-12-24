@@ -21,9 +21,15 @@ namespace A {
 #include "g1_shim.h"
 #endif
 }
-namespace B {
-#include INO
+#ifndef INO_B             // gate B can run another build, for mixed pairs
+#define INO_B INO
 #ifdef G1
+#define G1_B
+#endif
+#endif
+namespace B {
+#include INO_B
+#ifdef G1_B
 #include "g1_shim.h"
 #endif
 }
@@ -88,9 +94,9 @@ static double clockErrMs(double now) { return (int32_t)(SHARED(B, UB) - SHARED(A
 int main(int argc, char** argv) {
   std::string s = argc > 1 ? argv[1] : "";
 #ifdef G1
-  if (s == "list") { puts("standalone clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
+  if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff standalone clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts"); return 0; }
+  if (s == "list") { puts("stamps arm autooff standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -143,8 +149,17 @@ int main(int argc, char** argv) {
       A::saState = A::SA_READY; runTo(UA.g.t + 1 * S);
     }
     check("an armed gate stays armed (4 tries of 25 s)", dropped == 0);
+  } else if (s == "armed-busy") {      // armed, while the partner's frames arrive at every point of the loop
+    pair(); runTo(8 * S); A::saState = A::SA_READY; tapB1(UA); int drops = 0; double t0 = UA.g.t;
+    while (UA.g.t < t0 + 120 * S) {
+      UB.g.pin[4] = 0; runTo(UA.g.t + 0.03 * S); UB.g.pin[4] = 1;      // B2 on the partner: a frame that starts nothing
+      runTo(UA.g.t + 0.18 * S, [&] { if (A::saState != A::SA_ARMED) { drops++; A::saState = A::SA_ARMED; } });
+    }
+    printf("  armed for 2 min with a busy partner: dropped by itself %d times\n", drops);
+    check("an armed gate stays armed", drops == 0);
   } else if (s.rfind("clock", 0) == 0) {   // both displays drawing a running clock
     pair(2, 12, -9, 0.35 * S + (s.back() - '0') * 13e3); if (s == "clock-loss-5") { UA.g.loss = UB.g.loss = 0.2; }
+    if (s == "clock-late-8") { UA.g.radioLateP = UB.g.radioLateP = 0.2; UA.g.radioLateUs = UB.g.radioLateUs = 20000; }   // one frame in five held up to 20 ms
     runTo(25 * S);
     double worst = 0, over1 = 0, n = 0, lastT = 0;
     runTo(85 * S, [&] {
@@ -282,6 +297,11 @@ int main(int argc, char** argv) {
     runTo(60 * S, [&] { double now = std::min(UA.g.t, UB.g.t); if (now - last < 5000) return; last = now; worst = std::max(worst, std::fabs(clockErrMs(now))); });
     printf("  clock error between the two gates in use: worst %.2f ms\n", worst);
     check("a spare gate switching on never disturbs the clock of the pair in use", worst <= 2.0);
+  } else if (s == "gate-swap") {       // not in the list, it FAILS on every build (docs/QUESTIONS.md): the
+    boot(UA, a, "A", 1, 0, 12); boot(UB, b, "B", 2, 0.35 * S, -9); runTo(20 * S); power(UA);   // time master is swapped for
+    boot(UC, c, "other", 5, 25 * S, 5); runTo(90 * S);                                          // another gate, partner left on
+    double now = std::min(UB.g.t, UC.g.t); printf("  65 s later: kept gate synced=%d, new gate synced=%d, clocks differ by %.1f s\n", (int)B::timeSynced, (int)C::timeSynced, (int32_t)(SHARED(C, UC) - SHARED(B, UB)) / 1e6);
+    check("a pair with one gate swapped shares a clock", B::timeSynced && C::timeSynced && std::fabs((int32_t)(SHARED(C, UC) - SHARED(B, UB)) / 1000.0) < 2);
   } else if (s == "settings") {        // a3's saved settings load unchanged, byte for byte
     A::params.thresholdCm = 0; UA.g.nvs["gate/params"] = {
       0x01,0x00,0x51,0x45, 0x02,0x00, 0,0, 0x98,0x3A,0,0, 0xFA,0,0,0, 0x30,0x75,0,0, 0x02,0x02,0,0 };
@@ -318,7 +338,7 @@ int main(int argc, char** argv) {
     UA.g.lunaNext += rnd01() * 4000; UB.g.lunaNext += rnd01() * 4000;
     Unit& br = phone == "F" ? fi : st; if (phone != "-") connect(br);
     runTo(15 * S + rnd01() * S);
-    if (phone != "-") { uint8_t ia = master == "S" ? startId : 2, ib = master == "S" ? 2 : startId; write(br, {0x30, 2, 0x24,0,0,0,0,1, ia, 0x24,0,0,0,0,2, ib}); runTo(UA.g.t + S); }
+    if (phone != "-") { uint8_t ia = master == "S" ? startId : 2, ib = master == "S" ? 2 : startId; for (int k = 0; k < 6; k++) { write(br, {0x30, 2, 0x24,0,0,0,0,1, ia, 0x24,0,0,0,0,2, ib}); runTo(UA.g.t + 0.4 * S); } }   // repeated: the app checks, and asks again
     int n = (int)env("RUNS", 40); double len = env("RUN_S", 1.7), gap = env("GAP_S", 4);
     double t0 = -1, t1 = -1; auto beam = [&](double& at) { return [&at, S = S](double t) { return at >= 0 && t >= at && t < at + 0.05 * S ? 80 : 0; }; };
     st.g.dist = beam(t0); fi.g.dist = beam(t1);
