@@ -35,14 +35,24 @@ struct GateSim {
   std::function<int(double)> dist = [](double) { return 0; };
   std::function<int(double)> amp  = [](double) { return 1000; };
   // Luna
-  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaResetTo100 = false, lunaDeaf = false, lunaGarbled = false;
+  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaDropPsOffEcho = false, lunaResetTo100 = false, lunaDeaf = false, lunaGarbled = false;
+  double lunaPpm = 0;                          // the sensor runs on its own clock
+  // A measurement reaches available() this long after it was taken: 9 bytes at 115200
+  // baud, then the 1-symbol RX timeout that makes the ESP32 driver hand them over.
+  double uartLagUs = 868;
+  // SH1106 over I2C, counted from the real U8g2 code: a whole frame is 1184 bytes in 64
+  // transactions, the largest of 16 pieces is 78 bytes in 5. 22.5 us a byte at 400 kHz.
+  double i2cGapUs = 40;                        // driver time per transaction: assumed
+  double drawUs = 1000;                        // drawing a screen in memory, before sending it: assumed
+  double radioUs = 60, notifyUs = 60;          // cost of a send: assumed
+  double radioLateP = 0, radioLateUs = 0;      // chance and size of an extra radio delay
   double lunaNext = 0; std::deque<std::pair<double, uint8_t>> uart;
   std::vector<uint8_t> lunaCmd; int lunaWrites = 0;
-  double lunaPeriod() const { return lunaLow ? 100000.0 : (lunaResetTo100 ? 10000.0 : 4000.0); }
+  double lunaPeriod() const { return (lunaLow ? 100000.0 : (lunaResetTo100 ? 10000.0 : 4000.0)) * (1 + lunaPpm * 1e-6); }
   // pins
   int pin[64]; int pinModeOf[64]; int battPinMv = 2000;
   // OLED
-  bool hasOled = true; int oledAddr = 0x3C; int oledOffCount = 0; double renderUs = 27000; int renders = 0;
+  bool hasOled = true; int oledAddr = 0x3C; int oledOffCount = 0; int renders = 0;
   // buzzer
   int toneHz = 0; std::vector<std::pair<double,int>> tones; std::vector<int> digitalWrites25;
   // radio / BLE

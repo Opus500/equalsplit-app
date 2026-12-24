@@ -37,7 +37,7 @@ struct LunaUart {
       int d = g.dist(g.lunaNext), a = g.amp(g.lunaNext);
       uint8_t f[9] = {0x59, 0x59, (uint8_t)d, (uint8_t)(d >> 8), (uint8_t)a, (uint8_t)(a >> 8), 0, 9, 0};
       for (int i = 0; i < 8; i++) f[8] = (uint8_t)(f[8] + f[i]);
-      for (uint8_t b : f) if (g.uart.size() < 256) g.uart.push_back({g.lunaNext, (uint8_t)(g.lunaGarbled ? b ^ 0x15 : b)});
+      for (uint8_t b : f) if (g.uart.size() < 256) g.uart.push_back({g.lunaNext + g.uartLagUs, (uint8_t)(g.lunaGarbled ? b ^ 0x15 : b)});
       g.lunaNext += g.lunaPeriod();
     }
   }
@@ -54,10 +54,10 @@ struct LunaUart {
     if (!g.lunaAlive || g.lunaDeaf) return n;
     pump();
     bool echo = true;
-    if (c[2] == 0x35) { bool on = c[3] != 0; if (on && g.lunaDropPsOnEcho) echo = false; g.lunaLow = on; g.lunaNext = g.t + g.lunaPeriod(); }
+    if (c[2] == 0x35) { bool on = c[3] != 0; if (on && g.lunaDropPsOnEcho) echo = false; if (!on && g.lunaDropPsOffEcho) { echo = false; if (g.lunaLow) g.lunaResetTo100 = true; } g.lunaLow = on; g.lunaNext = g.t + g.lunaPeriod(); }
     if (c[2] == 0x03) { g.lunaResetTo100 = false; }
-    if (echo) for (size_t i = 0; i < n; i++) g.uart.push_back({g.t + 1500, c[i]});
-    if (g.lunaNext < g.t + 1600) g.lunaNext = g.t + 1600;      // keep bytes in order
+    if (echo) for (size_t i = 0; i < n; i++) g.uart.push_back({std::max(g.t + 1500, g.uart.empty() ? 0 : g.uart.back().first), c[i]});
+    if (g.lunaNext + g.uartLagUs < g.t + 1600) g.lunaNext = g.t + 1600 - g.uartLagUs;      // keep bytes in order
     return n;
   }
 };

@@ -11,7 +11,7 @@ struct NimBLECharacteristic {
   void setCallbacks(NimBLECharacteristicCallbacks* c) { cur->ccb = c; }
   std::string getValue() { return cur->cmdValue; }
   void setValue(const uint8_t* d, size_t n) { v.assign(d, d + n); }
-  void notify() { cur->t += 60; cur->notes.push_back({cur->t, v}); }
+  void notify() { cur->t += cur->notifyUs; cur->notes.push_back({cur->t, v}); }
 };
 struct NimBLEService { NimBLECharacteristic* createCharacteristic(const char*, int) { return new NimBLECharacteristic(); } void start() {} };
 struct NimBLEServer { void setCallbacks(NimBLEServerCallbacks* c) { cur->scb = c; } NimBLEService* createService(const char*) { return new NimBLEService(); } void updateConnParams(int, int, int, int, int) {} };
