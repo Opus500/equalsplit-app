@@ -5,6 +5,24 @@
 // looked before each attempt, so a late success attached the gate they had just left —
 // over the one they had chosen.
 
+/** Two attempts at the SAME gate share one connection. Run side by side, the one that
+ *  loses hangs up as it leaves, and takes the winner's link with it. */
+export function onePerGate<D extends { id: string }>(connect: (d: D) => Promise<D>): (d: D) => Promise<D> {
+  const running = new Map<string, Promise<D>>();
+  return async (d) => {
+    for (let r = running.get(d.id); r; r = running.get(d.id)) {
+      try {
+        return await r;
+      } catch {
+        // That one was cancelled or refused. This caller still wants the gate: try again.
+      }
+    }
+    const mine = connect(d).finally(() => running.delete(d.id));
+    running.set(d.id, mine);
+    return mine;
+  };
+}
+
 export type ReconnectDeps<D> = {
   connect: () => Promise<D>;
   isCurrent: () => boolean;
