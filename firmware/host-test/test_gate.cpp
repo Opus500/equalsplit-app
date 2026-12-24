@@ -293,7 +293,8 @@ int main(int argc, char** argv) {
     write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,9, 2});       // both on 5 s heartbeats, as in a session
     // Its MAC lies between theirs. Until it hears the master it thinks IT is the master,
     // and once it has heard the follower it answers the follower's clock pings.
-    double worst = 0, last = 0; boot(UC, c, "spare", 5, (20 + 1.25 * (s.back() - '0')) * S, 5);
+    const double when[] = {0.26, 3.12, 7.02, 10.14};      // four of the moments at which a3 believed it
+    double worst = 0, last = 0; boot(UC, c, "spare", 5, (20 + when[s.back() - '1']) * S, 5);
     runTo(60 * S, [&] { double now = std::min(UA.g.t, UB.g.t); if (now - last < 5000) return; last = now; worst = std::max(worst, std::fabs(clockErrMs(now))); });
     printf("  clock error between the two gates in use: worst %.2f ms\n", worst);
     check("a spare gate switching on never disturbs the clock of the pair in use", worst <= 2.0);
@@ -322,6 +323,11 @@ int main(int argc, char** argv) {
     pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S); check("starts at 10 Hz", UA.g.lunaLow);
     UA.g.lunaDropPsOffEcho = true; write(UA, {0x38, 1}); runTo(UA.g.t + 2 * S);
     check("the sensor is at 250 Hz 2 s after ARM all the same", !UA.g.lunaLow && !UA.g.lunaResetTo100 && !A::lunaWaking);
+  } else if (s == "legacy-partner") {  // only with EQ_PARTNER=an a3 or a4 sketch, so not in the list
+    pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); int slow = 0;
+    runTo(90 * S, [&] { if (UA.g.lunaLow || UB.g.lunaLow) slow++; });
+    check("beside a gate-g1 partner, an idle gate-g2 never slows its sensor", slow == 0);
+    write(UA, {0x38, 1}); runTo(UA.g.t + 0.5 * S); check("and arming still works", A::appArmed);
   } else if (s == "splits") {          // not a test: one setup, many runs, for scripts/sim-splits.mjs
     auto env = [](const char* k, double d) { const char* v = getenv(k); return v && *v ? atof(v) : d; };
     auto txt = [](const char* k, const char* d) { const char* v = getenv(k); return std::string(v ? v : d); };
