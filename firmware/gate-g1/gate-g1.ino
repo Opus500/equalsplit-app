@@ -238,6 +238,7 @@ uint16_t recentCount = 0;   // total pushed; display shows the last few, newest 
 
 // ===================== forward declarations ================================
 uint32_t rd32(const uint8_t* p);
+unsigned long ageMs(unsigned long now, unsigned long stamp);
 void putU32(uint8_t* b, uint32_t v);
 int32_t  sdiff32(uint32_t a, uint32_t b);
 uint32_t sharedMicros();
@@ -297,6 +298,14 @@ void setupBLE();
 void serviceConnParam();
 
 // ===================== small utilities =====================================
+// a4: milliseconds since `stamp`, or 0 if the stamp is NEWER than `now`. loop() reads
+// `now` once at the top; a partner's frame handled later in the same pass can be stamped
+// 1 ms after it, and a plain unsigned `now - stamp` is then 4 billion: a partner heard
+// from this instant counted as gone, and an armed gate dropped its arm.
+unsigned long ageMs(unsigned long now, unsigned long stamp) {
+  long d = (long)(now - stamp);
+  return d < 0 ? 0UL : (unsigned long)d;
+}
 uint32_t rd32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -807,7 +816,7 @@ void notePeerHeartbeat(const uint8_t* mac, uint8_t set, unsigned long now) {
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // empty slot first
     if (peerLastMs[k] == 0) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then stale foreign
-    if (peerSet[k] != bootedSetNumber && (now - peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
+    if (peerSet[k] != bootedSetNumber && ageMs(now, peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then any foreign
     if (peerSet[k] != bootedSetNumber) slot = k;
   if (slot < 0) {                                    // all live members: oldest
@@ -838,7 +847,7 @@ uint8_t otherGateCount(unsigned long now) {
   uint8_t n = 0;
   for (int i = 0; i < PEER_SLOTS; i++)
     if (peerLastMs[i] != 0 && peerSet[i] == bootedSetNumber &&
-        (now - peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
+        ageMs(now, peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
   return n;
 }
 
