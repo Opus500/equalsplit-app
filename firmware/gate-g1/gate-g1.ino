@@ -14,7 +14,9 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g1-a3 (set in adv mfg-data)"
+#define FW_BUILD "gate-g1-a4 (a3 + timing and reliability fixes)"
+// a4 = a3 plus the seven fixes in docs/GATE-G1-A4.md. No new messages, settings or
+// features: the app and an a3 partner cannot tell the difference (V2_FW_VER stays 3).
 // ============================================================================
 
 #include <Wire.h>
@@ -220,6 +222,8 @@ unsigned long saBtnLockMs = 0;    // B1 post-action lockout (restores v1's 500ms
 unsigned long v2B2PressMs = 0;    // when B2 was pressed (for the Mode-2 hold detect)
 unsigned long lastDisplayUpdate = 0;
 char lastRender[28] = "";
+const uint8_t OLED_STEPS = 16;             // a4: 8 rows x 2 halves
+uint8_t oledStep = OLED_STEPS;             // a4: next piece to send; OLED_STEPS = nothing pending
 const unsigned long SA_BTN_LOCK_MS = 500;          // v1 idle-lockout value
 const unsigned long SA_M2_HOLD_MIN_MS = 300;       // min B2 hold before "release to start"
 const unsigned long SA_RESULT_AUTOCLEAR_MS = 4000; // mirror result auto-return
@@ -285,6 +289,7 @@ void pushRecentRun(bool isM2, uint32_t totalMs, uint32_t s1, uint32_t s2);
 void saOnEvent(uint8_t type, bool local, uint32_t us);
 void saService(unsigned long now);
 void saRender();
+void oledPump();
 bool detectDisplay();
 void setupBLE();
 void serviceConnParam();
@@ -1063,7 +1068,16 @@ void saRender() {
       break;
     default: break;
   }
-  u8g2.sendBuffer();
+  oledStep = 0;                         // a4: oledPump() sends it, a piece per loop pass
+}
+// a4: a whole frame is 1184 bytes on a 400 kHz bus: 27 ms in one blocking call, during
+// which no sensor frame is read — so a finish crossed while the running clock was being
+// redrawn was stamped up to ~27 ms late. Half an 8-pixel row is ~2 ms, under half a
+// sensor frame, and the sensor is read between pieces.
+void oledPump() {
+  if (oledStep >= OLED_STEPS) return;
+  u8g2.updateDisplayArea((oledStep & 1) ? 8 : 0, oledStep >> 1, 8, 1);
+  oledStep++;
 }
 
 // ===================== feature detect ======================================
@@ -1257,5 +1271,8 @@ void loop() {
   }
 
   saService(now);           // standalone state machine (§12.1.1)
-  if (has_display && (now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  if (has_display) {
+    if (oledStep < OLED_STEPS) oledPump();
+    else if ((now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  }
 }
