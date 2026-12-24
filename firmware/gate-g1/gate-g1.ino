@@ -590,7 +590,15 @@ void v2ApplyPong(const uint8_t* f) {
   if (rtt > 50000UL) return;
   int32_t off = (int32_t)(t2 - (t1 + rtt / 2));
   if (rtt < tsCandRtt) { tsCandRtt = rtt; tsCandOff = off; }        // best of this window
-  if (!timeSynced || rtt < tsMinRtt) { tsMinRtt = rtt; clkOffset = off; timeSynced = true; }
+  // A sample is wrong by at most rtt/2, so two that disagree by more than both can
+  // explain (plus drift) mean the MASTER'S CLOCK RESTARTED (battery swap): take the
+  // new one now instead of running on the dead clock until a quicker reply turns up.
+  int32_t jump = off - clkOffset; if (jump < 0) jump = -jump;
+  bool restarted = timeSynced && (uint32_t)jump > (rtt + tsMinRtt) / 2 + 2000;
+  if (!timeSynced || rtt < tsMinRtt || restarted) {
+    if (restarted) { tsCandRtt = rtt; tsCandOff = off; Serial.println("[v2] master clock restarted — resynced"); }
+    tsMinRtt = rtt; clkOffset = off; timeSynced = true;
+  }
 }
 // Follower pings the network; the master answers. Master never pings.
 void v2ServiceTimeSync(unsigned long nowMs) {
