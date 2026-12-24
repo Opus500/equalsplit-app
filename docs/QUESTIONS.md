@@ -10,7 +10,7 @@ My pick is first in each. Questions 1 and 3 come first; question 2 is answered.
 **2. Answered: the app fixes wait until you say 1–13 pass.** Then: merge detect-distance into stage3, merge
 `fix/detect-distance-audit`, and do the app checks in `SUMMARY.md`.
 
-**3. The ball-drop step in your 1–13 may look bad on a3 because of its display, not the slider.** How should it be judged?
+**3. Step 16, the ball drop, may look bad on a3 because of its display, not the slider.** How should it be judged?
 - **A. Use columns A and B of `BALL-DROP.md`.** Late drops on both the old and slider builds, with middle values within 0.005 s, is a pass for the slider.
 - B. Keep the written rule (averages within 4–5 ms). A few late drops can move an average by that much, so a good slider could fail.
 

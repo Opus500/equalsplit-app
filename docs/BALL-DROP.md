@@ -5,10 +5,10 @@
 **Set-up.** Same rig, same height, same ball, all in one session. A display on the **finish** gate, or on both.
 Timer screen, phone connected. Read each split in **thousandths** from History. Each build changes one thing.
 
-| | Build | Gates | App branch | Displays |
+| | Build | Gates | App | Displays |
 |---|---|---|---|---|
-| **A** | Old | a3 | `feature/video-stage3` | On |
-| **B** | Slider | a3 | `feature/detect-distance`, distance left at 1.0 m | On |
+| **A** | Old | a3 | `ea835b1` (stage3 before the slider) | On |
+| **B** | Slider | a3 | `f3161f7` (detect-distance), slider at 1.0 m | On |
 | **C** | Unplugged | a3 | as B | Power off, unplug **both**, power on |
 | **D** | a4 | a4 on **both** gates | as B | On |
 

@@ -37,9 +37,9 @@ From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-
 5 V limit is now 5.2 V, the sensor's maximum.
 
 ## What you need to test, in order
-1. **Steps 1–13 on `feature/detect-distance`, a3 pair.** For the ball drop, use columns A and B of
-   `BALL-DROP.md` (question 3).
-2. **Columns C and D of the sheet:** displays unplugged, then a4 on both gates.
+1. **Steps 1–13 on `feature/detect-distance`, a3 pair.** Keep spare gates off.
+2. **The ball-drop sheet, which is step 16.** Columns A and B judge the slider (question 3). C and D, displays
+   unplugged and then a4, are best done in the same session. You can do it before or after the merge.
 3. **After you say 1–13 pass: the app fixes, `fix/detect-distance-audit`:**
    - Switch the finish gate off after setup. Within about 20 s the app names it. Switch it on and it rejoins.
    - Do that again, but tap Retry while the gate is off. It still rejoins.
@@ -51,8 +51,9 @@ From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-
    - Tap Connect with Bluetooth off, then with both gates off. Each gives a reason.
    - Leave a rest rep running in Modes, then time someone on the Timer. Only the Timer run is saved.
    - Time ordinary runs in every mode. Nothing else has changed.
-4. **New v3 boards:** `V3-BRING-UP.md`, once per board.
-5. **gate-g2-b4 bench test:** `GATE-V3-TEST.md`, starting with section 6b.
+4. **The rest of steps 14–17** (outdoors, blocked gate, old app), before any App Store build.
+5. **New v3 boards:** `V3-BRING-UP.md`, once per board.
+6. **gate-g2-b4 bench test:** `GATE-V3-TEST.md`, starting with section 6b.
 
 ## What I need you to decide
 Questions 1 and 3 in `QUESTIONS.md`: when a4 goes on field gates, and how to judge the ball drop. Question 10 is
