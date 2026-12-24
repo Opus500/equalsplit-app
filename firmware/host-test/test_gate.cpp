@@ -293,7 +293,8 @@ int main(int argc, char** argv) {
     write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,9, 2});       // both on 5 s heartbeats, as in a session
     // Its MAC lies between theirs. Until it hears the master it thinks IT is the master,
     // and once it has heard the follower it answers the follower's clock pings.
-    double worst = 0, last = 0; boot(UC, c, "spare", 5, (20 + 1.25 * (s.back() - '0')) * S, 5);
+    const double when[] = {0.26, 3.12, 7.02, 10.14};      // four of the moments at which a3 believed it
+    double worst = 0, last = 0; boot(UC, c, "spare", 5, (20 + when[s.back() - '1']) * S, 5);
     runTo(60 * S, [&] { double now = std::min(UA.g.t, UB.g.t); if (now - last < 5000) return; last = now; worst = std::max(worst, std::fabs(clockErrMs(now))); });
     printf("  clock error between the two gates in use: worst %.2f ms\n", worst);
     check("a spare gate switching on never disturbs the clock of the pair in use", worst <= 2.0);
