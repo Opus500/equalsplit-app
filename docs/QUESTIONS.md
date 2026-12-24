@@ -13,8 +13,9 @@ This is from the simulator, not a real gate.
 - B. Test the fix branch now instead. It contains everything in detect-distance, so you would test once.
 
 **3. The ball-drop check may fail on a3 because of question 1, not because of the slider.**
-- **A. Run it with the L Drill or Shuttle, not the Timer.** Those do not turn on the gate's running clock.
-- B. Run it on the Timer, on the build before the slider as well, and compare the two.
+The simulator puts roughly 1 a3 Timer split in 5 more than 5 ms out, with or without the slider.
+- **A. Run the 20 drops on the build before the slider too, and compare.** The same scatter on both is a pass for the slider.
+- B. Unplug the displays and restart the gates first. A gate with no display never redraws, so the scatter should go. This also tests whether F1 and F2 are real.
 
 **4. Start signal: an athlete leaves before "go".** Today it is ignored and the total looks fast.
 - **A. Call a false start:** stop, error beep, nothing saved.
