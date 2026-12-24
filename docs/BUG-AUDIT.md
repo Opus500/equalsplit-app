@@ -5,8 +5,8 @@ with new gate, new app with old gate.
 
 **How to read the evidence.** Nothing here has run on a real gate yet.
 - *Simulated*: the real `.ino` file was compiled on the PC and run against fake hardware (two gates
-  with their own clocks, a sensor, radio, storage and Bluetooth). The timing figures depend on
-  assumed costs for a display redraw (27 ms) and a radio send (0.06 ms), so treat them as a guide.
+  with their own clocks, a sensor, radio, storage and Bluetooth). `TIMING-CHECK.md` says which
+  figures behind it are proven and which are assumed.
 - *App test*: the app's own code was run against fake gates.
 - *Read*: found by reading the code, not reproduced.
 
@@ -14,51 +14,49 @@ Run them with `node scripts/verify-firmware.mjs`, `node scripts/verify-session.m
 `node scripts/verify-timing.mjs`. The first needs a C++ compiler (`pip install ziglang`).
 
 Fixes are on two branches: `fix/detect-distance-audit` (app) and `fix/gate-v3-audit` (the same app
-fixes, plus firmware). `gate-g1` was not changed, so **the firmware bugs marked a3 are still in your
-field units.**
+fixes, plus firmware). The firmware bugs marked a3 are **still in your field units.** They are fixed in
+`gate-g1-a4` (branch `fix/gate-g1-a4`), which is not on any gate yet.
 
 ## Gate firmware
 
-| # | Bug | In a3? | In g2-b1? | Now (g2-b3) |
+| # | Bug | In a3? | In g2-b1? | Now (g1-a4 and g2-b4) |
 |---|---|---|---|---|
 | F1 | Crossings stamped late while the display redraws | Yes, simulated | Yes | Fixed |
 | F2 | The two gate clocks drift apart by up to 13 ms | Yes, simulated | Yes | Fixed |
 | F3 | A restarted gate leaves its partner on the old clock | Yes, simulated | Yes | Fixed |
 | F4 | A gate armed with B1 disarms itself | Yes, simulated, rare | Yes, often | Fixed |
-| F5 | Phone commands sent close together are lost | Yes, read | Yes | Fixed |
+| F5 | Phone commands sent close together are lost | Yes, simulated | Yes | Fixed |
 | F6 | "Start timing" forgotten as it arrives | No | Yes | Fixed |
 | F7 | False "something is in front of the gate"; display blanks on a crossing | No | Yes | Fixed |
 | F8 | Auto-off sleeps too early | No | Yes | Fixed |
 | F9 | Waking a gate with B1 wipes its settings | No | Yes | Fixed |
 | F10 | Sensor left at 10 readings a second during a rep | No | Yes | Fixed |
-| F11 | Sensor stuck at 100 readings a second after a power dip | Likely, read | Yes | Fixed |
+| F11 | Sensor stuck at 100 readings a second after a power dip | Yes, simulated | Yes | Fixed |
 
 ### F1. Crossings stamped late while the display redraws
-Drawing the running clock blocked the gate for about 27 ms, ten times a second. A crossing in that
-gap was stamped when the drawing ended.
+Drawing the running clock blocks the gate for at least 27 ms, ten times a second. A crossing in that
+gap is stamped when the drawing ends.
 
-Timer, 40 simulated runs each. "Off" means more than 5 ms from the true split:
+Simulated Timer splits more than 5 ms out (`TIMING-CHECK.md` has every setup and the ranges):
 
-| Display on | a3 off | a3 worst | b3 off | b3 worst |
-|---|---|---|---|---|
-| Both gates | 8 of 40 | 31 ms | 0 | 4.1 ms |
-| Start gate only | 7 of 40 | 12 ms | 0 | 3.3 ms |
-| Finish gate only | 11 of 40 | 24 ms | 0 | 3.4 ms |
+| Display on | a3 | a4 |
+|---|---|---|
+| Finish gate, or both | 23–37% | under 1% |
+| Start gate only | under 1%, or about 6% if the start gate keeps time | 0% |
+| Neither | under 1% | 0% |
 
 With a display only on the start gate, the error comes from F2, not from a late stamp.
 
 - **Affects:** the Timer, and runs started with B1. Modes drills do not turn on the gate's running
   clock, so they should not be affected.
-- **Reproduce:** ball-drop rig, Timer, display on the finish gate, 40 drops on a3. Most agree and a
-  few are 10–30 ms long. Repeat on b3.
+- **Reproduce:** `BALL-DROP.md`.
 - **Test:** `gate-times`.
 
 ### F2. The two gate clocks drift apart by up to 13 ms
 Every 10 s a gate threw away its best clock reading and accepted the next one, however delayed. If
 the partner was redrawing at that moment, the clock was wrong for a second or more.
-- **Reproduce:** as F1, but with the display on the start gate only. Runs a few seconds apart
-  disagree by about 10 ms.
-- **Test:** `clock-1` to `clock-7`. On a3 the worst was 13.1 ms; on b3 it is under 0.5 ms.
+- **Reproduce:** hard to see alone. It shows with a display only on a start gate that keeps time.
+- **Test:** `clock-1` to `clock-7`. On a3 the worst was 13 ms; on a4 and b4 it is under 0.6 ms.
 
 ### F3. A restarted gate leaves its partner on the old clock
 Swap the battery in the gate that keeps time, and the other gate calls itself synced for up to 4 s
@@ -71,7 +69,7 @@ in the simulation (up to 10 s by design) while using the old clock.
 A partner's message landing between two clock reads looked 49 days old, so the partner seemed gone.
 - **Reproduce:** arm with B1 and leave it. b1 dropped out within a minute. a3 did it once in 40 waits
   of 25 s, so expect to wait.
-- **Test:** `standalone`.
+- **Tests:** `armed-busy`, `standalone`. With a busy partner a3 dropped out 4 times in 2 minutes.
 
 ### F5. Phone commands sent close together are lost
 The gate held one waiting command, and a second one overwrote it.
@@ -95,7 +93,7 @@ B1 held at power-up restores factory settings, and waking with B1 counted as tha
 If the sensor's reply to "save power" was lost, the gate believed it was at full speed. b1 also had no
 check for a sensor that restarted at its own default of 100 a second.
 - **Reproduce:** F11: during a rep, unplug and replug the sensor. `LOOPSTAT` shows about 100 frames a
-  second on b1 and about 250 within a few seconds on b3.
+  second on b1 and about 250 within a few seconds on b4.
 - **Tests:** `ps-echo-lost`, `luna-reset`.
 
 ## App
@@ -122,15 +120,15 @@ on the sensors survived a dropped link; a lost gate kept showing its old battery
 |---|---|
 | Old app, new gate | Both sensors stay at 250 a second, because the gate cannot tell when an old app is timing (simulated) |
 | New app, a3 gate | Messages read correctly and no v3-only feature appears (app test) |
-| One a3 gate, one g2 gate | By design the g2 gate stays at 250. Read, not simulated |
+| One a3 gate, one g2 gate | The g2 gate stays at 250 and they time together (simulated). The a3 gate keeps F1 to F5 |
 
 ## Checked and fine
-- With no display in use, a crossing is stamped 2 ms after the beam breaks on average and 4 ms at
-  worst, on both a3 and b3.
+- With no display in use, a crossing is stamped 3 ms after the beam breaks on average and 5 ms at
+  worst, on every build. Both gates are alike, so it mostly cancels out in a split.
 - Leaving power saving takes about 100 ms after "start timing", on both gates.
 - Split maths is right across the 71-minute rollover of the gate clock, in every mode.
 - No message of any type or length makes the app crash or invent a feature.
-- The detection rule is identical in b1 and b3.
+- The detection rule is identical in every build.
 
 ## Found and not fixed
 Each needs a decision or a bigger change. See `QUESTIONS.md` and `APP-STATES.md`.
