@@ -929,7 +929,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   const setc = code(join(SRC, 'components', 'SetControl.tsx'));
   truthy('the battery line lists only gates that report battery sense',
     /\(h\.caps2 & CAP2_BATTERY\) !== 0 && h\.batteryPct != null/.test(setc));
-  truthy('and without one the header is the row it always was', /if \(!batteries\.length && !blocked\.length\) return row;/.test(setc));
+  truthy('and without one the header is the row it always was', /if \(!batteries\.length && !blocked\.length && !gate\.connectNote\) return row;/.test(setc));
   check('no placeholder percentage is ever drawn', /--%|'—%'|\?\?\s*'--'/.test(setc), false);
 
   const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
@@ -989,7 +989,11 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
     /if \(!peerInfoMs\[i\] \|\| ageMs\(nowMs, peerInfoMs\[i\]\) >= PEER_INFO_FRESH_MS\) return false;/.test(fw));
   truthy('and anything timing anywhere in the set', /if \(timingActive\(nowMs\)\) return false;/.test(fw));
   truthy('rev 3 never drives GPIO25', /if \(hwRev >= 3\) \{[\s\S]{0,400}\} else \{\s*pinMode\(BUZZER_PIN, OUTPUT\);/.test(fw));
-  check('GPIO34 is read only through the rev-3 battery path', (fw.match(/BATT_PIN_V3/g) || []).length <= 3, true);
+  check('GPIO34 is read only through the rev-3 battery path', [(fw.match(/BATT_PIN_V3/g) || []).length,
+    /void battService\([^)]*\) \{\s*if \(hwRev < 3\) return;/.test(fw),
+    (fw.match(/= battPinMv\(\)/g) || []).length,
+    /bool testBatt\(\) \{\s*if \(!needRev3\(\)\) return false;/.test(fw),
+    /void battCalibrate\(int mv\) \{\s*if \(!needRev3\(\)\) return;/.test(fw)], [4, true, 2, true, true]);
   truthy('the radio never sleeps (contract §15)', (fw.match(/WiFi\.setSleep\(false\)/g) || []).length === 2);
   truthy('the a3 params blob is untouched', /static_assert\(sizeof\(Params\) == 16/.test(fw));
   truthy('80 MHz stays off unless chosen', /#define EQ_CPU_80MHZ 0/.test(fw));
