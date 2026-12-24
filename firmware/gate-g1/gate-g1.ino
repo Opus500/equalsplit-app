@@ -172,9 +172,13 @@ unsigned long buzzerOffMs = 0;
 unsigned long lastHeartbeatMs = 0;
 
 // ===================== command handoff (NimBLE task -> loop) ===============
-volatile bool v2CmdPending = false;
-uint8_t v2CmdBuf[32];
-volatile uint8_t v2CmdLen = 0;
+// a4: a RING, not one slot. The app writes several commands back to back, and a loop
+// pass can last several ms, so one slot silently dropped the earlier ones. Single
+// producer (NimBLE task), single consumer (loop).
+#define V2_CMD_SLOTS 12
+uint8_t v2CmdBuf[V2_CMD_SLOTS][32];
+uint8_t v2CmdLen[V2_CMD_SLOTS];
+volatile uint8_t v2CmdHead = 0, v2CmdTail = 0;
 
 // ===================== inbound ESP-NOW staging =============================
 #define V2_RX_SLOTS 8
@@ -723,9 +727,11 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
 }
 
 void v2HandleCommand() {
-  if (!v2CmdPending) return;
-  v2CmdPending = false;
-  v2ExecCommand(v2CmdBuf, v2CmdLen, true);
+  while (v2CmdTail != v2CmdHead) {
+    __sync_synchronize();                            // read the slot after seeing the head
+    v2ExecCommand(v2CmdBuf[v2CmdTail], v2CmdLen[v2CmdTail], true);
+    v2CmdTail = (v2CmdTail + 1) % V2_CMD_SLOTS;      // freed only after it has run
+  }
 }
 
 // A v2 frame arrived over ESP-NOW from another gate.
@@ -1138,10 +1144,13 @@ class CommandCallbacks : public NimBLECharacteristicCallbacks {
     (void)info;
     std::string v = c->getValue();
     if (v.size() < 1) return;
-    size_t n = v.size(); if (n > sizeof(v2CmdBuf)) n = sizeof(v2CmdBuf);
-    memcpy(v2CmdBuf, v.data(), n);
-    v2CmdLen = (uint8_t)n;
-    v2CmdPending = true;              // set last so loop() sees the buffer first
+    uint8_t nh = (v2CmdHead + 1) % V2_CMD_SLOTS;
+    if (nh == v2CmdTail) return;      // full (never seen): drop the newest
+    size_t n = v.size(); if (n > sizeof(v2CmdBuf[0])) n = sizeof(v2CmdBuf[0]);
+    memcpy(v2CmdBuf[v2CmdHead], v.data(), n);
+    v2CmdLen[v2CmdHead] = (uint8_t)n;
+    __sync_synchronize();             // the other core must see the slot before the head
+    v2CmdHead = nh;
   }
 };
 
