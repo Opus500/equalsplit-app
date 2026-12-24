@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b1 (v3 + distance preview, blocked flag)"
+#define FW_BUILD "gate-g2-b2 (b1 + audit fixes)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -49,6 +49,7 @@
 #include <esp_wifi.h>      // esp_wifi_set_channel() — pin the ESP-NOW channel
 #include <Preferences.h>   // NVS wrapper for SET_PARAM persistence (§8.1)
 #include <NimBLEDevice.h>  // "NimBLE-Arduino"
+#include <esp_sleep.h>       // g2: was this boot a B1 wake?
 #include <driver/rtc_io.h>   // g2: pull-up on the B1 wake pin during deep sleep
 
 // ESP-NOW peers must share ONE WiFi channel; a broadcast only reaches same-channel
@@ -185,7 +186,9 @@ volatile int32_t clkOffset = 0;
 volatile bool    timeSynced = true;
 bool     isMaster = true;
 uint8_t  lowestMac[6] = {0};
-uint32_t tsMinRtt = 0xFFFFFFFFUL;
+uint32_t tsMinRtt = 0xFFFFFFFFUL;          // round trip of the sample in use
+uint32_t tsCandRtt = 0xFFFFFFFFUL;         // best sample of the current 10 s window
+int32_t  tsCandOff = 0;
 uint32_t tsSeq = 0;
 unsigned long lastTsPingMs = 0, lastTsResetMs = 0;
 
@@ -253,6 +256,8 @@ uint8_t  lunaEcho[8]; uint8_t lunaEchoLen = 0; bool lunaEchoNew = false;
 uint8_t  lunaBuf[16]; uint8_t lunaPos = 0; uint8_t lunaNeed = 0;
 // rate measurement
 uint32_t lunaFramesThisSec = 0, lunaFps = 0;
+uint8_t  lunaSlowSecs = 0;         // consecutive 1 s windows under 200 frames at full rate
+unsigned long lunaRepairMs = 0;
 unsigned long lunaFpsWindowMs = 0;
 unsigned long lunaWakeSentUs = 0, lunaLastFrameUs = 0;
 uint16_t lunaFastRun = 0;          // consecutive frames < 6 ms apart since a wake
@@ -335,9 +340,14 @@ unsigned long buzzerOffMs = 0;
 unsigned long lastHeartbeatMs = 0;
 
 // ===================== command handoff (NimBLE task -> loop) ===============
-volatile bool v2CmdPending = false;
-uint8_t v2CmdBuf[32];
-volatile uint8_t v2CmdLen = 0;
+// A RING, not one slot: the app writes ARM + RUN_HINT + RUN_HINT back to back when a
+// rep starts, and a loop pass can last several ms, so one slot silently dropped the
+// earlier ones (a dropped ARM leaves the sensor free to go to 10 Hz mid-rep).
+// Single producer (NimBLE task), single consumer (loop).
+#define V2_CMD_SLOTS 12
+uint8_t v2CmdBuf[V2_CMD_SLOTS][32];
+uint8_t v2CmdLen[V2_CMD_SLOTS];
+volatile uint8_t v2CmdHead = 0, v2CmdTail = 0;
 
 // ===================== inbound ESP-NOW staging =============================
 #define V2_RX_SLOTS 8
@@ -387,6 +397,8 @@ unsigned long saBtnLockMs = 0;    // B1 post-action lockout (restores v1's 500ms
 unsigned long v2B2PressMs = 0;    // when B2 was pressed (for the Mode-2 hold detect)
 unsigned long lastDisplayUpdate = 0;
 char lastRender[28] = "";
+const uint8_t OLED_STEPS = 16;             // 8 rows x 2 halves
+uint8_t oledStep = OLED_STEPS;             // next piece to send; OLED_STEPS = nothing pending
 const unsigned long SA_BTN_LOCK_MS = 500;          // v1 idle-lockout value
 const unsigned long SA_M2_HOLD_MIN_MS = 300;       // min B2 hold before "release to start"
 const unsigned long SA_RESULT_AUTOCLEAR_MS = 4000; // mirror result auto-return
@@ -399,6 +411,7 @@ uint16_t recentCount = 0;   // total pushed; display shows the last few, newest 
 
 // ===================== forward declarations ================================
 uint32_t rd32(const uint8_t* p);
+unsigned long ageMs(unsigned long now, unsigned long stamp);
 void putU32(uint8_t* b, uint32_t v);
 int32_t  sdiff32(uint32_t a, uint32_t b);
 uint32_t sharedMicros();
@@ -452,6 +465,7 @@ void pushRecentRun(bool isM2, uint32_t totalMs, uint32_t s1, uint32_t s2);
 void saOnEvent(uint8_t type, bool local, uint32_t us);
 void saService(unsigned long now);
 void saRender();
+void oledPump();
 bool detectDisplay();
 void setupBLE();
 void serviceConnParam();
@@ -463,6 +477,7 @@ uint8_t caps2();
 uint8_t gateInfoFlags();
 void lunaSend(const uint8_t* cmd, LunaPend what);
 void lunaBootInit();
+void lunaWake();
 void lunaService(unsigned long nowMs);
 bool lunaWantLowPower(unsigned long nowMs);
 bool timingActive(unsigned long nowMs);
@@ -486,6 +501,15 @@ void previewService(unsigned long nowMs);
 bool saIsActive();
 
 // ===================== small utilities =====================================
+// Milliseconds since `stamp`, or 0 if the stamp is NEWER than `now`. loop() reads
+// `now` once at the top; a stamp taken later in the same pass (a beam, a button, a
+// partner's frame) can be 1 ms ahead of it, and a plain unsigned `now - stamp` is
+// then 4 billion: a gate that just saw a beam read as idle for 49 days, a partner
+// just heard from as long gone. Use this for every "how long ago" test.
+unsigned long ageMs(unsigned long now, unsigned long stamp) {
+  long d = (long)(now - stamp);
+  return d < 0 ? 0UL : (unsigned long)d;
+}
 uint32_t rd32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -832,17 +856,29 @@ void v2ApplyPong(const uint8_t* f) {
   uint32_t t4 = (uint32_t)micros();
   uint32_t rtt = (uint32_t)(t4 - t1);
   if (rtt > 50000UL) return;
-  if (rtt < tsMinRtt) {
-    tsMinRtt = rtt;
-    uint32_t midpoint = t1 + rtt / 2;
-    clkOffset = (int32_t)(t2 - midpoint);
-    timeSynced = true;
+  int32_t off = (int32_t)(t2 - (t1 + rtt / 2));
+  if (rtt < tsCandRtt) { tsCandRtt = rtt; tsCandOff = off; }        // best of this window
+  // A sample is wrong by at most rtt/2, so two that disagree by more than both can
+  // explain (plus drift) mean the MASTER'S CLOCK RESTARTED (battery swap): take the
+  // new one now instead of running on the dead clock until a quicker reply turns up.
+  int32_t jump = off - clkOffset; if (jump < 0) jump = -jump;
+  bool restarted = timeSynced && (uint32_t)jump > (rtt + tsMinRtt) / 2 + 2000;
+  if (!timeSynced || rtt < tsMinRtt || restarted) {
+    if (restarted) { tsCandRtt = rtt; tsCandOff = off; Serial.println("[v2] master clock restarted — resynced"); }
+    tsMinRtt = rtt; clkOffset = off; timeSynced = true;
   }
 }
 // Follower pings the network; the master answers. Master never pings.
 void v2ServiceTimeSync(unsigned long nowMs) {
   if (isMaster) return;
-  if ((long)(nowMs - lastTsResetMs) >= 10000) { lastTsResetMs = nowMs; tsMinRtt = 0xFFFFFFFFUL; }
+  // Every 10 s move to the BEST sample of the window, to follow crystal drift. It used
+  // to forget the old one and take whatever came next — and a reply delayed by a
+  // display redraw then set the clock wrong by up to half that delay for a second.
+  if ((long)(nowMs - lastTsResetMs) >= 10000) {
+    lastTsResetMs = nowMs;
+    if (tsCandRtt != 0xFFFFFFFFUL) { tsMinRtt = tsCandRtt; clkOffset = tsCandOff; }
+    tsCandRtt = 0xFFFFFFFFUL;
+  }
   if ((long)(nowMs - lastTsPingMs) < 1000) return;   // 1s cadence — eases radio load
   lastTsPingMs = nowMs;
   tsSeq++;
@@ -861,7 +897,7 @@ void updateElection() {
                 isMaster ? "MASTER" : "follower",
                 lowestMac[0], lowestMac[1], lowestMac[2], lowestMac[3], lowestMac[4], lowestMac[5]);
   if (isMaster) { clkOffset = 0; timeSynced = true; }
-  else { tsMinRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
+  else { tsMinRtt = tsCandRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
 }
 void noteMac(const uint8_t* mac) {
   if (memcmp(mac, lowestMac, 6) < 0) { memcpy(lowestMac, mac, 6); updateElection(); }
@@ -1007,9 +1043,10 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
 }
 
 void v2HandleCommand() {
-  if (!v2CmdPending) return;
-  v2CmdPending = false;
-  v2ExecCommand(v2CmdBuf, v2CmdLen, true);
+  while (v2CmdTail != v2CmdHead) {
+    v2ExecCommand(v2CmdBuf[v2CmdTail], v2CmdLen[v2CmdTail], true);
+    v2CmdTail = (v2CmdTail + 1) % V2_CMD_SLOTS;      // freed only after it has run
+  }
 }
 
 // A v2 frame arrived over ESP-NOW from another gate.
@@ -1103,7 +1140,7 @@ void notePeerHeartbeat(const uint8_t* mac, uint8_t set, unsigned long now) {
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // empty slot first
     if (peerLastMs[k] == 0) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then stale foreign
-    if (peerSet[k] != bootedSetNumber && (now - peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
+    if (peerSet[k] != bootedSetNumber && ageMs(now, peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then any foreign
     if (peerSet[k] != bootedSetNumber) slot = k;
   if (slot < 0) {                                    // all live members: oldest
@@ -1134,7 +1171,7 @@ uint8_t otherGateCount(unsigned long now) {
   uint8_t n = 0;
   for (int i = 0; i < PEER_SLOTS; i++)
     if (peerLastMs[i] != 0 && peerSet[i] == bootedSetNumber &&
-        (now - peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
+        ageMs(now, peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
   return n;
 }
 
@@ -1341,7 +1378,7 @@ void saRender() {
       {
         uint8_t partner = 0xFF;
         for (int i = 0; i < PEER_SLOTS; i++)
-          if (peerInfoMs[i] && (millis() - peerInfoMs[i]) < PEER_INFO_FRESH_MS && peerInfoPct[i] != 0xFF) { partner = peerInfoPct[i]; break; }
+          if (peerInfoMs[i] && ageMs(millis(), peerInfoMs[i]) < PEER_INFO_FRESH_MS && peerInfoPct[i] != 0xFF) { partner = peerInfoPct[i]; break; }
         if ((hwRev >= 3 && battPct != 0xFF) || partner != 0xFF) {
           char bb[32] = "";
           if (hwRev >= 3 && battPct != 0xFF) snprintf(bb, sizeof(bb), "Bat %u%%%s", (unsigned)battPct, battLow ? "!" : "");
@@ -1404,7 +1441,16 @@ void saRender() {
       break;
     default: break;
   }
-  u8g2.sendBuffer();
+  oledStep = 0;                         // oledPump() sends it, a piece per loop pass
+}
+// A whole frame is 1 KB over a 400 kHz bus: ~27 ms in one blocking call, during which
+// no sensor frame is read — so a finish crossed while the running clock was redrawing
+// was stamped up to ~27 ms late. Half an 8-pixel row is ~1.7 ms, under half a sensor
+// frame, and the sensor is read between pieces.
+void oledPump() {
+  if (oledStep >= OLED_STEPS) return;
+  u8g2.updateDisplayArea((oledStep & 1) ? 8 : 0, oledStep >> 1, 8, 1);
+  oledStep++;
 }
 
 
@@ -1515,7 +1561,7 @@ bool timingActive(unsigned long nowMs) {
   if (bleConnected && appArmed) return true;
   if (saIsActive() || ssPending) return true;
   for (int i = 0; i < PEER_SLOTS; i++) {
-    if (!peerInfoMs[i] || (nowMs - peerInfoMs[i]) >= PEER_INFO_FRESH_MS) continue;
+    if (!peerInfoMs[i] || ageMs(nowMs, peerInfoMs[i]) >= PEER_INFO_FRESH_MS) continue;
     if (peerInfoFlags[i] & (GI_APP_ARMED | GI_SA_ACTIVE)) return true;
   }
   return false;
@@ -1535,11 +1581,17 @@ bool lunaWantLowPower(unsigned long nowMs) {
   if (bleConnected && !appArmSeen) return false;
   for (int i = 0; i < PEER_SLOTS; i++) {
     if (peerLastMs[i] == 0 || peerSet[i] != bootedSetNumber) continue;
-    if ((nowMs - peerLastMs[i]) >= PEER_TIMEOUT_MS) continue;          // not live
-    if (!peerInfoMs[i] || (nowMs - peerInfoMs[i]) >= PEER_INFO_FRESH_MS) return false;   // old fw
+    if (ageMs(nowMs, peerLastMs[i]) >= PEER_TIMEOUT_MS) continue;          // not live
+    if (!peerInfoMs[i] || ageMs(nowMs, peerInfoMs[i]) >= PEER_INFO_FRESH_MS) return false;   // old fw
     if (peerInfoFlags[i] & GI_LEGACY_APP) return false;
   }
   return true;
+}
+// Out of power saving: off, then 250 Hz (lunaService step 1 chains the second).
+void lunaWake() {
+  lunaLow = false; lunaWaking = true; lunaFastRun = 0; lunaTries = 0; lunaWakeSentUs = micros();
+  lastInfoFlags = 0xFF;
+  lunaSend(LUNA_PS_OFF, LP_PS_OFF);
 }
 void lunaService(unsigned long nowMs) {
   // 1. a command in flight: wait for its echo, retry, or give up safely
@@ -1549,18 +1601,23 @@ void lunaService(unsigned long nowMs) {
               (lunaPend == LP_RATE   && lunaEchoIs(0x03, 0xFA));
     if (ok) {
       LunaPend done = lunaPend; lunaPend = LP_NONE; lunaTries = 0;
-      if (done == LP_PS_ON) { lunaLow = true; lunaPsOnFails = 0; lastInfoFlags = 0xFF; Serial.println("[luna] power saving on (10 Hz)"); }
+      if (done == LP_PS_ON) { lunaLow = true; lunaWaking = false; lunaPsOnFails = 0; lastInfoFlags = 0xFF; Serial.println("[luna] power saving on (10 Hz)"); }
       else if (done == LP_PS_OFF) { lunaSend(LUNA_RATE_250, LP_RATE); }   // re-assert 250 Hz
       else { lunaRateOk = true; lastInfoFlags = 0xFF; }
       return;
     }
     if (nowMs - lunaPendMs < 100) return;
     LunaPend what = lunaPend; lunaPend = LP_NONE;
-    if (what == LP_PS_ON) {                    // failed to ENTER: stay at full rate
+    if (what == LP_PS_ON) {                    // no reply to "enter"
       if (++lunaPsOnFails >= 3) { lunaLowOk = false; Serial.println("[luna] power saving unavailable (no echo) — full rate until reboot"); }
       lunaIdleSinceMs = nowMs;                 // back off 10 s before trying again
+      // The REPLY was lost; the command may not have been. Assuming "still at full
+      // rate" left a sensor at 10 Hz through a whole rep, so take it out explicitly.
+      lunaWake();
       return;
     }
+    // Frames already prove 250 Hz and only the echo is missing: stop asking.
+    if (!lunaWaking && ++lunaTries >= 5) { lunaTries = 0; return; }
     // failed to LEAVE or to re-set 250 Hz: keep trying — timing accuracy wins.
     lunaSend(what == LP_PS_OFF ? LUNA_PS_OFF : LUNA_RATE_250, what);
     return;
@@ -1568,9 +1625,13 @@ void lunaService(unsigned long nowMs) {
   // 2. policy
   bool want = lunaWantLowPower(nowMs);
   if (!want) lunaIdleSinceMs = nowMs;
-  if (lunaLow && !want) {                      // wake: off, then 250 Hz (step 1 chains it)
-    lunaLow = false; lunaWaking = true; lunaFastRun = 0; lunaWakeSentUs = micros();
-    lastInfoFlags = 0xFF;
+  if (lunaLow && !want) { lunaWake(); return; }
+  // WATCHDOG: at full rate the frames themselves are the truth. Two slow seconds in
+  // a row (a sensor that browned out comes back at its 100 Hz default) and the rate
+  // is set again; at most every 5 s, so a sensor that cannot do it is not hammered.
+  if (!lunaLow && lunaSlowSecs >= 2 && ageMs(nowMs, lunaRepairMs) >= 5000) {
+    lunaRepairMs = nowMs; lunaSlowSecs = 0; lunaTries = 0;
+    Serial.printf("[luna] %lu frames/s at full rate — setting 250 Hz again\n", (unsigned long)lunaFps);
     lunaSend(LUNA_PS_OFF, LP_PS_OFF);
     return;
   }
@@ -1687,7 +1748,7 @@ void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len) {
 }
 void gateInfoService(unsigned long nowMs) {
   // blocked: broken and not cleared for BLOCKED_HOLD_MS
-  gateBlocked = v2LastBeam && beamBrokenSinceMs && (nowMs - beamBrokenSinceMs) >= BLOCKED_HOLD_MS;
+  gateBlocked = v2LastBeam && beamBrokenSinceMs && ageMs(nowMs, beamBrokenSinceMs) >= BLOCKED_HOLD_MS;
   uint8_t fl = gateInfoFlags();
   uint8_t fl2 = gateBlocked ? GI2_BLOCKED : 0;
   bool changed = (fl != lastInfoFlags) || (fl2 != lastInfoFlags2);
@@ -1705,7 +1766,7 @@ void gateInfoService(unsigned long nowMs) {
     appArmSeen = false; appArmed = false;
     markActivity();
   }
-  if (appArmed && (nowMs - appArmRefreshMs) > APP_ARM_TTL_MS) appArmed = false;   // app killed
+  if (appArmed && ageMs(nowMs, appArmRefreshMs) > APP_ARM_TTL_MS) appArmed = false;   // app killed
 }
 
 // ===================== g2: distance preview ================================
@@ -1733,7 +1794,7 @@ void previewService(unsigned long nowMs) {
 void oledService(unsigned long nowMs) {
   if (!has_display) return;
   if (timingActive(nowMs)) lastActivityMs = nowMs;   // never dims or blanks while armed
-  unsigned long idle = nowMs - lastActivityMs;
+  unsigned long idle = ageMs(nowMs, lastActivityMs);
   uint8_t want = 2;
   if (xp.oledOffS && idle >= (unsigned long)xp.oledOffS * 1000UL) want = 0;
   else if (xp.oledDimS && idle >= (unsigned long)xp.oledDimS * 1000UL) want = 1;
@@ -1747,8 +1808,10 @@ void oledService(unsigned long nowMs) {
 // in power saving first; lunaBootInit() takes it out on wake.
 void autoOffService(unsigned long nowMs) {
   if (!xp.autoOffMin) return;
-  if (bleConnected || saIsActive() || ssPending || timingActive(nowMs)) { return; }
-  if ((nowMs - lastActivityMs) < (unsigned long)xp.autoOffMin * 60000UL) return;
+  // Timing or connected IS activity. oledService says so too, but only on a gate
+  // with a display; without this a bare gate slept the moment a session ended.
+  if (bleConnected || timingActive(nowMs)) { lastActivityMs = nowMs; return; }
+  if (ageMs(nowMs, lastActivityMs) < (unsigned long)xp.autoOffMin * 60000UL) return;
   Serial.println("[power] idle — deep sleep (B1 wakes)");
   Serial2.write(LUNA_PS_ON_10, 6); delay(50);
   if (hwRev >= 3) ledcWriteTone(BUZZER_PIN_V3, 0);
@@ -1824,10 +1887,12 @@ class CommandCallbacks : public NimBLECharacteristicCallbacks {
     (void)info;
     std::string v = c->getValue();
     if (v.size() < 1) return;
-    size_t n = v.size(); if (n > sizeof(v2CmdBuf)) n = sizeof(v2CmdBuf);
-    memcpy(v2CmdBuf, v.data(), n);
-    v2CmdLen = (uint8_t)n;
-    v2CmdPending = true;              // set last so loop() sees the buffer first
+    uint8_t nh = (v2CmdHead + 1) % V2_CMD_SLOTS;
+    if (nh == v2CmdTail) return;      // full: drop the newest, never overwrite one in use
+    size_t n = v.size(); if (n > sizeof(v2CmdBuf[0])) n = sizeof(v2CmdBuf[0]);
+    memcpy(v2CmdBuf[v2CmdHead], v.data(), n);
+    v2CmdLen[v2CmdHead] = (uint8_t)n;
+    v2CmdHead = nh;                   // set last so loop() sees the buffer first
   }
 };
 
@@ -1893,6 +1958,7 @@ void setup() {
   Serial.printf("[boot] display %s\n", has_display ? "detected" : "absent");
   if (has_display) u8g2.begin();
 
+  rtc_gpio_deinit((gpio_num_t)BUTTON1_PIN);    // back to a normal pin after a deep-sleep wake
   pinMode(BUTTON1_PIN, INPUT_PULLUP);
   pinMode(BUTTON2_PIN, INPUT_PULLUP);
   if (hwRev >= 3) {
@@ -1910,7 +1976,10 @@ void setup() {
   // channel derives from the loaded set. A held B1 at boot restores defaults —
   // incl. Set 1/ch1 the SAME boot — the non-BLE recovery path (§8.1, SETS-G1 §4).
   paramsLoad();
-  if (digitalRead(BUTTON1_PIN) == LOW) {
+  // NOT when B1 is what woke us from auto-off: the finger is still on it, and every
+  // wake would have wiped the detection distance and the set number.
+  bool wokeByB1 = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0);
+  if (!wokeByB1 && digitalRead(BUTTON1_PIN) == LOW) {
     Serial.println("[boot] B1 held — restoring default params");
     paramsRestoreDefaults();
     if (has_display) {
@@ -2013,6 +2082,13 @@ void loop() {
   oledService(now);
   serialService();
   autoOffService(now);
-  if ((now - lunaFpsWindowMs) >= 1000) { lunaFps = lunaFramesThisSec; lunaFramesThisSec = 0; lunaFpsWindowMs = now; }
-  if (has_display && (now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  if ((now - lunaFpsWindowMs) >= 1000) {
+    lunaFps = lunaFramesThisSec; lunaFramesThisSec = 0; lunaFpsWindowMs = now;
+    if (lunaLow || lunaWaking || lunaPend != LP_NONE || lunaFps >= 200) lunaSlowSecs = 0;
+    else if (lunaSlowSecs < 250) lunaSlowSecs++;
+  }
+  if (has_display) {
+    if (oledStep < OLED_STEPS) oledPump();
+    else if ((now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  }
 }

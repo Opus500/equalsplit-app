@@ -1,0 +1,203 @@
+// Runs the REAL gate-g2.ino on a PC against fake hardware (stubs/sim.h).
+//   test_gate <scenario>     one scenario per process: the sketch is all globals.
+// Built and run by scripts/verify-firmware.mjs. INO is the sketch under test.
+#include "stubs/Arduino.h"
+#include "stubs/Wire.h"
+#include "stubs/U8g2lib.h"
+#include "stubs/WiFi.h"
+#include "stubs/esp_now.h"
+#include "stubs/esp_mac.h"
+#include "stubs/esp_wifi.h"
+#include "stubs/Preferences.h"
+#include "stubs/NimBLEDevice.h"
+#include "stubs/esp_sleep.h"
+GateSim* cur = nullptr; std::vector<GateSim*> gates; uint32_t rngState = 2463534242u;
+SerialT Serial; LunaUart Serial2; EspT ESP; WireT Wire; WiFiT WiFi;
+#define ARDUINO_PARTITION_min_spiffs
+#define long int          // unsigned long is 32-bit on the ESP32; make it so here too
+namespace A {
+#include INO
+}
+namespace B {
+#include INO
+}
+namespace C {             // "B after a power cycle": same MAC, fresh globals
+#include INO
+}
+#undef long
+
+struct Api { void (*setup)(); void (*loop)(); };
+struct Unit { GateSim g; Api api; bool dead = false; const char* halt = nullptr; double haltT = 0; };
+static Unit UA, UB, UC;
+static const double S = 1e6;
+static int fails = 0;
+static void check(const char* what, bool ok) { printf("  %s  %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; }
+
+static void boot(Unit& u, Api api, const char* name, uint8_t lastMac, double at, double ppm, int rev = 2) {
+  u.api = api; u.g.name = name; u.g.mac[0] = 0x24; u.g.mac[5] = lastMac; u.g.t = u.g.bootT = at; u.g.ppm = ppm; u.g.lunaNext = at;
+  if (rev == 3) u.g.nvs["hw/rev"] = {3};
+  gates.push_back(&u.g); cur = &u.g; u.api.setup();
+}
+static void step(Unit& u) {
+  cur = &u.g; u.g.t += u.g.loopCostUs * (0.7 + 0.6 * rnd01());
+  while (!u.g.air.empty() && u.g.air.front().t <= u.g.t) {
+    Radio r = u.g.air.front(); u.g.air.pop_front(); esp_now_recv_info_t i{r.src}; u.g.recv(&i, r.d.data(), (int)r.d.size());
+  }
+  try { u.api.loop(); } catch (Halt& h) { u.dead = true; u.halt = h.why; u.haltT = u.g.t; }
+}
+static void runTo(double t, std::function<void()> each = nullptr) {
+  std::vector<Unit*> us; for (Unit* u : {&UA, &UB, &UC}) if (u->api.loop) us.push_back(u);
+  for (;;) {
+    Unit* n = nullptr; for (Unit* u : us) if (!u->dead && (!n || u->g.t < n->g.t)) n = u;
+    if (!n || n->g.t >= t) return;
+    step(*n); if (each) each();
+  }
+}
+static void power(Unit& u) { u.dead = true; gates.erase(std::remove(gates.begin(), gates.end(), &u.g), gates.end()); }
+static NimBLEConnInfo ci;
+static void connect(Unit& u) { cur = &u.g; u.g.scb->onConnect(nullptr, ci); }
+static void disconnect(Unit& u) { cur = &u.g; u.g.scb->onDisconnect(nullptr, ci, 0); }
+static void write(Unit& u, std::vector<uint8_t> f) { cur = &u.g; u.g.cmdValue.assign((char*)f.data(), f.size()); u.g.ccb->onWrite(nullptr, ci); }
+static int count(const Unit& u, uint8_t type, std::function<bool(const std::vector<uint8_t>&)> f = nullptr) {
+  int n = 0; for (auto& x : u.g.notes) if (x.d[0] == type && (!f || f(x.d))) n++; return n; }
+static void tapB1(Unit& u, double holdS = 0.1) { u.g.pin[32] = 0; runTo(std::max(UA.g.t, UB.g.t) + holdS * S); u.g.pin[32] = 1; }
+// broken (80 cm) during [t0, t0+w), clear (nothing in range) otherwise
+static std::function<int(double)> breaks(std::vector<double> at, double w) {
+  return [=](double t) { for (double a : at) if (t >= a && t < a + w) return 80; return 0; }; }
+static Api a{A::setup, A::loop}, b{B::setup, B::loop}, c{C::setup, C::loop};
+static void pair(int rev = 2, double ppmA = 12, double ppmB = -9, double atB = 0.35 * S) { boot(UA, a, "A", 1, 0, ppmA, rev); boot(UB, b, "B", 2, atB, ppmB, rev); }
+// error of the two shared clocks against each other at one absolute instant, ms
+#define SHARED(NS, U) (uint32_t)(localUs((U).g, now) + (uint32_t)NS::clkOffset)
+static double clockErrMs(double now) { return (int32_t)(SHARED(B, UB) - SHARED(A, UA)) / 1000.0; }
+
+int main(int argc, char** argv) {
+  std::string s = argc > 1 ? argv[1] : "";
+  if (s == "list") { puts("stamps arm autooff standalone clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 wake-button cmd-burst ps-echo-lost luna-reset frames gate-times wake"); return 0; }
+  printf("[%s]\n", s.c_str());
+  // long scenarios step more coarsely: a 120 us pass instead of 40 us
+  if (s == "autooff" || s == "standalone" || s.rfind("clock", 0) == 0) UA.g.loopCostUs = UB.g.loopCostUs = 150;
+
+  if (s == "stamps") {            // a stamp taken later in the same loop pass than `now`
+    pair(); connect(UA);
+    std::vector<double> at; for (int i = 0; i < 150; i++) at.push_back((20 + i * 0.4) * S + rnd01() * 1000);
+    UA.g.dist = breaks(at, 0.06 * S);
+    runTo(82 * S);
+    int beams = count(UA, 0x01), flash = count(UA, 0x22, [](auto& f) { return f.size() >= 11 && (f[10] & 1); });
+    printf("  %d breaks of 60 ms, blocked reported %d times, OLED switched off %d times\n", beams, flash, UA.g.oledOffCount);
+    check("all 150 breaks reported", beams == 150);
+    check("a 60 ms break is never reported as BLOCKED (needs 3 s)", flash == 0);
+    check("the display is never switched off by activity", UA.g.oledOffCount == 0);
+  } else if (s == "arm") {        // ARM must hold until it is refreshed or cleared
+    pair(); connect(UA); runTo(8 * S);
+    int lost = 0; const int N = 1500;
+    for (int i = 0; i < N; i++) {
+      write(UA, {0x38, 1}); double t = UA.g.t; runTo(t + 0.008 * S + rnd01() * 1000);
+      if (!A::appArmed) lost++;
+      write(UA, {0x38, 0}); runTo(UA.g.t + 0.008 * S + rnd01() * 1000);
+    }
+    printf("  ARM forgotten at once %d of %d times\n", lost, N);
+    check("an ARM is never forgotten straight after it arrives", lost == 0);
+  } else if (s == "autooff") {    // auto-off set, then ordinary activity: must not sleep early
+    UA.g.nvs["eqx/auto"] = {1, 0}; UB.g.nvs["eqx/auto"] = {1, 0}; UB.g.hasOled = false;
+    pair();
+    std::vector<double> at; for (int i = 0; i < 260; i++) at.push_back((20 + i * 0.5) * S + rnd01() * 200e3);   // not in step with a 10 Hz sensor
+    UA.g.dist = UB.g.dist = breaks(at, 0.06 * S);
+    runTo(148 * S);
+    printf("  A %s at %.1f s\n", UA.halt ? UA.halt : "awake", UA.haltT / S);
+    check("1 min auto-off does not fire while the beam is being used", !UA.halt && !UB.halt);
+    // a gate with no display, whose partner is timing for longer than the auto-off time
+    connect(UA); runTo(UA.g.t + 1 * S);
+    double end = UA.g.t + 90 * S;
+    while (UA.g.t < end && !UB.dead) { write(UA, {0x38, 1}); runTo(std::min(end, UA.g.t + 30 * S)); }
+    write(UA, {0x38, 0}); runTo(UA.g.t + 5 * S);
+    printf("  B (no display) %s at %.1f s\n", UB.halt ? UB.halt : "awake", UB.haltT / S);
+    check("a gate without a display does not sleep during, or right after, a partner's session", !UB.halt);
+    disconnect(UA); runTo(UA.g.t + 140 * S);   // the second gate counts its partner going silent as activity
+    check("left alone, both do switch off", UA.halt && UB.halt);
+  } else if (s == "standalone") { // B1 arms; nobody runs; it must stay armed
+    pair(); runTo(12 * S);
+    int dropped = 0; const int N = 4;
+    for (int i = 0; i < N; i++) {
+      A::saState = A::SA_READY; runTo(UA.g.t + 1 * S); tapB1(UA);
+      double t0 = UA.g.t; bool was = A::saState == A::SA_ARMED; if (!was) { printf("  (did not arm: %d)\n", A::saState); }
+      runTo(t0 + 25 * S, [&] { if (A::saState != A::SA_ARMED && !UA.dead && was) { was = false; dropped++; printf("  arm %d dropped by itself after %.1f s\n", i, (UA.g.t - t0) / S); } });
+      A::saState = A::SA_READY; runTo(UA.g.t + 1 * S);
+    }
+    check("an armed gate stays armed (4 tries of 25 s)", dropped == 0);
+  } else if (s.rfind("clock", 0) == 0) {   // both displays drawing a running clock
+    pair(2, 12, -9, 0.35 * S + (s.back() - '0') * 13e3); if (s == "clock-loss-5") { UA.g.loss = UB.g.loss = 0.2; }
+    runTo(25 * S);
+    double worst = 0, over1 = 0, n = 0, lastT = 0;
+    runTo(85 * S, [&] {
+      if (A::saState != A::SA_RUNNING) { GateSim* k = cur; cur = &UA.g; A::saState = A::SA_RUNNING; A::saMirror = true; A::saStartUs = A::sharedMicros(); cur = k; }
+      if (B::saState != B::SA_RUNNING) { GateSim* k = cur; cur = &UB.g; B::saState = B::SA_RUNNING; B::saMirror = true; B::saStartUs = B::sharedMicros(); cur = k; }
+      A::saTimeoutAtMs = B::saTimeoutAtMs = 0x7fffffff;
+      double now = std::min(UA.g.t, UB.g.t); if (now - lastT < 5000) return; lastT = now;
+      double e = std::fabs(clockErrMs(now)); n++; if (e > worst) worst = e; if (e > 1) over1++;
+    });
+    printf("  %d and %d redraws\n", UA.g.renders, UB.g.renders);
+    printf("  gate-to-gate clock error over 1 min: worst %.2f ms, above 1 ms %.1f%% of the time\n", worst, 100 * over1 / n);
+    check("the shared clocks never differ by more than 2 ms while in use", worst <= 2.0);
+  } else if (s.rfind("master-reboot", 0) == 0) {   // the time master is power-cycled (battery swap), at three phases
+    double at = 20 * S + (s.back() - '0') * 2.1 * S;   // of the follower's 10 s filter window
+    boot(UA, a, "A", 1, 0, 12); boot(UC, c, "C", 2, 0.3 * S, -9); runTo(at); power(UA);
+    boot(UB, b, "A'", 1, at + 2 * S, 12);              // the same gate back, its clock restarted from 0
+    double ready = UB.g.t, bad = 0, last = 0;
+    runTo(ready + 15 * S, [&] { double now = std::min(UB.g.t, UC.g.t); if (now - last < 5000 || now < ready) return; last = now;
+      double e = std::fabs((int32_t)(SHARED(C, UC) - SHARED(B, UB)) / 1000.0); if (e > 5 && C::timeSynced) bad += 0.005; });
+    printf("  the partner ran on the OLD clock, calling itself synced, for %.1f s after the master was back\n", bad);
+    check("a rebooted time master leaves its partner on the old clock for no more than 2 s", bad <= 2.0);
+  } else if (s == "wake-button") {     // auto-off, then B1 (held as people hold buttons) wakes it
+    pair(); runTo(6 * S); cur = &UA.g; A::params.thresholdCm = 250; A::params.setNumber = 1; A::paramsSave();
+    UC.g.nvs = UA.g.nvs; UC.g.wakeCause = ESP_SLEEP_WAKEUP_EXT0; UC.g.pin[32] = 0;
+    boot(UC, c, "A woken", 1, 10 * S, 12);
+    printf("  detection distance after waking: %d cm (was 250)\n", C::params.thresholdCm);
+    check("waking a gate with B1 keeps its saved settings", C::params.thresholdCm == 250);
+    // and the real escape hatch still works on a power-up
+    UB.g.nvs = UA.g.nvs; cur = &UB.g; UB.g.pin[32] = 0; UB.g.wakeCause = 0; B::setup();
+    check("B1 held at a normal power-up still restores defaults", B::params.thresholdCm == 100);
+  } else if (s == "cmd-burst") {       // two writes land while the loop is busy drawing
+    pair(); connect(UA); runTo(8 * S);
+    write(UA, {0x38, 1}); write(UA, {0x37, 0xFF, 0}); write(UA, {0x37, 0xFF, 1}); runTo(UA.g.t + 0.05 * S);
+    printf("  armed=%d mirror=%d\n", A::appArmed, A::saMirror);
+    check("three commands written during one redraw are all carried out", A::appArmed && A::saState == A::SA_ARMED);
+  } else if (s == "ps-echo-lost") {    // the sensor enters power saving but its reply is lost
+    pair(); UA.g.lunaDropPsOnEcho = true; runTo(120 * S);
+    connect(UA); runTo(UA.g.t + 1 * S); write(UA, {0x38, 1}); double t0 = UA.g.t; runTo(t0 + 3 * S);
+    printf("  sensor at %s, 3 s into an armed rep\n", UA.g.lunaLow ? "10 Hz" : "250 Hz");
+    check("an armed gate's sensor is never left at 10 Hz", !UA.g.lunaLow);
+  } else if (s == "luna-reset") {      // a sensor brown-out drops it to its 100 Hz default
+    pair(); connect(UA); runTo(8 * S); write(UA, {0x38, 1}); runTo(UA.g.t + 2 * S); UA.g.lunaResetTo100 = true; runTo(UA.g.t + 4 * S);
+    check("a sensor that falls back to 100 Hz is put back to 250 Hz", !UA.g.lunaResetTo100);
+  } else if (s == "frames") {          // the detection rule and the event stamp, gate alone
+    boot(UA, a, "A", 1, 0, 0); UA.g.hasOled = false; connect(UA); A::has_display = false;
+    std::vector<double> at; for (int i = 0; i < 100; i++) at.push_back((5 + i * 0.5) * S + rnd01() * 4000);
+    UA.g.dist = breaks(at, 0.05 * S); runTo(56 * S);
+    double worst = 0, sum = 0; int k = 0;
+    for (auto& f : UA.g.notes) if (f.d[0] == 1) { uint32_t us = f.d[2] | f.d[3] << 8 | f.d[4] << 16 | (uint32_t)f.d[5] << 24; double e = (us - at[k]) / 1000.0; sum += e; worst = std::max(worst, e); k++; }
+    printf("  no display: %d breaks, stamp is %.2f ms after the break on average, %.2f ms worst\n", k, sum / k, worst);
+    check("100 of 100 breaks, each stamped within one sensor frame (4 ms + 1 loop)", k == 100 && worst < 4.6);
+  } else if (s == "gate-times") {      // the split between two gates against the truth, app-run with mirrors on
+    pair(); connect(UA); runTo(15 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); runTo(UA.g.t + S);
+    std::vector<double> st, fi; double t = 20 * S; for (int i = 0; i < 40; i++) { st.push_back(t + rnd01() * 20000); fi.push_back(st.back() + 1.7 * S + rnd01() * 300000); t += 3.4 * S; }
+    UA.g.dist = breaks(st, 0.05 * S); UB.g.dist = breaks(fi, 0.05 * S); UA.g.loopCostUs = UB.g.loopCostUs = 80;
+    for (int i = 0; i < 40; i++) { runTo((19.3 + i * 3.4) * S); write(UA, {0x37, 0xFF, 0}); runTo(UA.g.t + 0.05 * S); write(UA, {0x37, 0xFF, 1}); }
+    runTo(t);
+    std::vector<uint32_t> g1, g2; for (auto& f : UA.g.notes) if (f.d[0] == 1) { uint32_t us = f.d[2] | f.d[3] << 8 | f.d[4] << 16 | (uint32_t)f.d[5] << 24; (f.d[1] == 1 ? g1 : g2).push_back(us); }
+    double worst = 0, sum = 0, late = 0; size_t n = std::min(g1.size(), g2.size());
+    for (size_t i = 0; i < n; i++) { double e = (int32_t)(g2[i] - g1[i]) / 1000.0 - (fi[i] - st[i]) / 1000.0; sum += e; worst = std::max(worst, std::fabs(e)); if (std::fabs(e) > 5) { late++; printf("    split %zu off by %+.1f ms\n", i, e); } }
+    printf("  %zu/%zu splits: mean error %+.2f ms, worst %.2f ms, %g of %zu off by more than 5 ms\n", g1.size(), g2.size(), sum / n, worst, late, n);
+    check("both gates reported all 40 crossings", g1.size() == 40 && g2.size() == 40);
+    check("no split is off by more than 6.5 ms (one sensor frame 4.0 + one display piece 1.7 + clock 0.5)", worst <= 6.5);
+  } else if (s == "wake") {            // power saving: enters only when idle, leaves when armed
+    pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S);
+    check("an idle pair with a current app drops to 10 Hz", UA.g.lunaLow && UB.g.lunaLow);
+    double t0 = UA.g.t; write(UA, {0x38, 1}); double ta = 0, tb = 0;
+    runTo(t0 + 3 * S, [&] { if (!ta && !UA.g.lunaLow && !A::lunaWaking && !A::lunaLow) ta = UA.g.t - t0; if (!tb && !UB.g.lunaLow && !B::lunaWaking && !B::lunaLow) tb = UB.g.t - t0; });
+    printf("  back to 250 Hz: this gate %.0f ms, partner %.0f ms\n", ta / 1000, tb / 1000);
+    check("both sensors are back at 250 Hz within 500 ms of ARM", ta > 0 && tb > 0 && ta < 500e3 && tb < 500e3);
+    disconnect(UA); runTo(UA.g.t + 5 * S); connect(UA); runTo(UA.g.t + 60 * S);
+    check("an old app (never sends ARM) keeps both gates at 250 Hz", !UA.g.lunaLow && !UB.g.lunaLow);
+  } else { printf("  FAIL  unknown scenario\n"); return 2; }
+  return fails ? 1 : 0;
+}
