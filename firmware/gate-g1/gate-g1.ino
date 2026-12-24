@@ -257,6 +257,7 @@ void paramsRestoreDefaults();
 void applyParam(uint16_t pid, uint32_t val);
 bool readLuna(int16_t &dist);
 void setLunaFrameRate(uint8_t fps);
+void lunaRateService(unsigned long nowMs);
 void v2Enqueue7(const uint8_t* f);
 void v2EmitLocalEvent(uint8_t type, uint32_t sharedUs, uint8_t flags);
 void v2ServiceQueue();
@@ -417,7 +418,31 @@ void setLunaFrameRate(uint8_t fps) {
   for (int i = 0; i < 5; i++) sum += cmd[i];
   cmd[5] = sum & 0xFF;
   Serial2.write(cmd, 6);
-  delay(100);
+}
+// a4: the frames themselves show the rate. The sensor forgets 250 Hz whenever its power
+// dips and comes back at its 100 Hz default, which stamps a beam up to 10 ms late; a3
+// set the rate once at boot and never looked again. Two slow seconds in a row and it is
+// set again, at most every 5 s, without waiting.
+uint32_t lunaFrames = 0;
+void lunaRateService(unsigned long nowMs) {
+  static unsigned long windowMs = 0, repairMs = 0;
+  static uint8_t slow = 0;
+  static bool reported = false;
+  if (nowMs - windowMs < 1000) return;
+  uint32_t fps = lunaFrames; lunaFrames = 0;
+  bool whole = nowMs - windowMs < 1100;              // not the first window after boot
+  windowMs = nowMs;
+  if (!whole) return;
+  if (fps >= 200) {
+    slow = 0;
+    if (!reported) { reported = true; Serial.printf("[luna] %lu frames/s\n", (unsigned long)fps); }
+    return;
+  }
+  if (slow < 2) slow++;
+  if (slow < 2 || nowMs - repairMs < 5000) return;
+  repairMs = nowMs; slow = 0; reported = false;
+  Serial.printf("[luna] only %lu frames/s, setting 250 Hz again\n", (unsigned long)fps);
+  setLunaFrameRate(250);
 }
 bool readLuna(int16_t &dist) {
   while (Serial2.available() >= 9) {
@@ -1249,6 +1274,7 @@ void setup() {
   }
 
   setLunaFrameRate(250);
+  delay(100);
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);                                         // radio awake for ESP-NOW RX (§15)
@@ -1303,8 +1329,10 @@ void loop() {
   // LiDAR poll — feeds the always-on beam detector (emit + broadcast + standalone)
   {
     int16_t d;
-    while (readLuna(d)) v2BeamDetect(d, micros());
+    while (readLuna(d)) { lunaFrames++; v2BeamDetect(d, micros()); }
   }
+
+  lunaRateService(now);     // a4: put a sensor that fell back to 100 Hz back to 250
 
   saService(now);           // standalone state machine (§12.1.1)
   if (has_display) {
