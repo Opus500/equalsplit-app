@@ -110,6 +110,27 @@ for (const s of STARTS) {
 check('lockout edge, gate clock: exactly at the limit counts', [passedLockoutUs(1_999_999, 0, 2000), passedLockoutUs(2_000_000, 0, 2000)], [false, true]);
 check('lockout, phone clock', [passedLockoutMs(1999, 0, 2000), passedLockoutMs(2000, 0, 2000)], [false, true]);
 
+console.log('\n4b. start signal (go tone to finish, sound travel taken off)');
+for (const s of STARTS) {
+  const e = new V.StartSignalEngine(1, 2);
+  e.setSynced(1, true); e.setSynced(2, true);
+  e.arm(5.8);
+  const go = (us, flags) => ({ kind: 'buzzer', gateId: 1, micros: us % WRAP, flags });
+  e.ingest(go(s, 0));                                     // an ordinary beep is not "go"
+  check(`from ${s}: a plain beep does not start the clock`, e.state, 'waiting');
+  e.ingest(go(s, 1));
+  e.ingest(beam(1, s + 400_000));
+  e.ingest(beam(1, s + 450_000));                         // trailing arm: first break kept
+  const r = e.ingest(beam(2, s + 5_005_800));
+  check('  total, reaction and run', [r?.totalMs, r?.split1Ms, r?.split2Ms, r?.synced], [5000, 394, 4606, true]);
+}
+{
+  const e = new V.StartSignalEngine(1, 2);
+  e.setSynced(1, true); e.arm(0);
+  e.ingest({ kind: 'buzzer', gateId: 1, micros: 0, flags: 1 });
+  check('finish gate never confirmed synced: withheld', e.ingest(beam(2, 2_000_000)).synced, false);
+}
+
 console.log('\n5. gate clock to phone clock (the live figure only)');
 {
   const s = (rttMs, gateUs, midPhoneMs) => ({ rttMs, gateUs, midPhoneMs });
@@ -160,6 +181,19 @@ const status = (caps, ...tail) => P(0x41, 1, 100, 0, 0xff, 0, 3, caps, ...tail);
   });
   check('set number 0-3, reboot pending', [0x00, 0x10, 0x20, 0x30, 0xb0].map((c) => { const k = status(c).caps; return [k.setNumber, k.rebootPending]; }), [[0, false], [1, false], [2, false], [3, false], [3, true]]);
   check('distance is 16-bit', P(0x41, 1, 0x20, 0x03, 0xff, 0, 3, 0).thresholdCm, 800);
+}
+{
+  // every caps2 and flag bit on its own, from both messages that carry them
+  const info = (caps2, flags, flags2) => P(0x22, 1, 1, 3, caps2, 50, 0x10, 0x0f, flags, 4, flags2);
+  let wrong = 0;
+  for (let i = 0; i < 8; i++) {
+    const b = 1 << i;
+    if (info(b, 0, 0).hw.caps2 !== b || info(0, b, 0).hw.flags !== b || status(0, 3, b, 0).ext.caps2 !== b) wrong++;
+    if (info(b, 0, 0).hw.lowBattery || info(b, 0, 0).hw.blocked) wrong++;
+    if (info(0, b, 0).hw.lowBattery !== (b === 1) || info(0, 0, b).hw.blocked !== (b === 1)) wrong++;
+  }
+  check('g2 capability and flag bits never leak into each other', wrong, 0);
+  check('an a3 status claims nothing new', status(0xff).ext, null);
 }
 {
   const b64 = (...b) => Buffer.from(b).toString('base64');

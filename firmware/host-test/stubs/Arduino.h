@@ -37,15 +37,21 @@ struct LunaUart {
       int d = g.dist(g.lunaNext), a = g.amp(g.lunaNext);
       uint8_t f[9] = {0x59, 0x59, (uint8_t)d, (uint8_t)(d >> 8), (uint8_t)a, (uint8_t)(a >> 8), 0, 9, 0};
       for (int i = 0; i < 8; i++) f[8] = (uint8_t)(f[8] + f[i]);
-      for (uint8_t b : f) if (g.uart.size() < 256) g.uart.push_back({g.lunaNext, b});
+      for (uint8_t b : f) if (g.uart.size() < 256) g.uart.push_back({g.lunaNext, (uint8_t)(g.lunaGarbled ? b ^ 0x15 : b)});
       g.lunaNext += g.lunaPeriod();
     }
   }
   int available() { pump(); int n = 0; for (auto& p : cur->uart) { if (p.first > cur->t) break; n++; } return n; }
   int read() { uint8_t b = cur->uart.front().second; cur->uart.pop_front(); return b; }
+  int peek() { return available() ? cur->uart.front().second : -1; }        // these two: gate-g1 only
+  size_t readBytes(uint8_t* b, size_t n) {
+    double until = cur->t + 1e6; size_t k = 0;
+    while (k < n && cur->t < until) { if (available()) b[k++] = (uint8_t)read(); else cur->t += 20; }
+    return k;
+  }
   size_t write(const uint8_t* c, size_t n) {
     GateSim& g = *cur; g.lunaWrites++;
-    if (!g.lunaAlive) return n;
+    if (!g.lunaAlive || g.lunaDeaf) return n;
     pump();
     bool echo = true;
     if (c[2] == 0x35) { bool on = c[3] != 0; if (on && g.lunaDropPsOnEcho) echo = false; g.lunaLow = on; g.lunaNext = g.t + g.lunaPeriod(); }

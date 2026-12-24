@@ -35,14 +35,14 @@ struct GateSim {
   std::function<int(double)> dist = [](double) { return 0; };
   std::function<int(double)> amp  = [](double) { return 1000; };
   // Luna
-  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaResetTo100 = false;
+  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaResetTo100 = false, lunaDeaf = false, lunaGarbled = false;
   double lunaNext = 0; std::deque<std::pair<double, uint8_t>> uart;
   std::vector<uint8_t> lunaCmd; int lunaWrites = 0;
   double lunaPeriod() const { return lunaLow ? 100000.0 : (lunaResetTo100 ? 10000.0 : 4000.0); }
   // pins
   int pin[64]; int pinModeOf[64]; int battPinMv = 2000;
   // OLED
-  bool hasOled = true; int oledOffCount = 0; double renderUs = 27000; int renders = 0;
+  bool hasOled = true; int oledAddr = 0x3C; int oledOffCount = 0; double renderUs = 27000; int renders = 0;
   // buzzer
   int toneHz = 0; std::vector<std::pair<double,int>> tones; std::vector<int> digitalWrites25;
   // radio / BLE

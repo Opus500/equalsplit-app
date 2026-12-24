@@ -64,6 +64,12 @@ static void tapB1(Unit& u, double holdS = 0.1) { u.g.pin[32] = 0; runTo(std::max
 // broken (80 cm) during [t0, t0+w), clear (nothing in range) otherwise
 static std::function<int(double)> breaks(std::vector<double> at, double w) {
   return [=](double t) { for (double a : at) if (t >= a && t < a + w) return 80; return 0; }; }
+// one serial line in, everything printed in the next `wait` seconds out
+static std::string say(Unit& u, const char* line, double wait = 0.05) {
+  u.g.serialOut.clear(); u.g.serialIn += line; u.g.serialIn += "\n"; runTo(u.g.t + wait * S); return u.g.serialOut; }
+static bool has(const std::string& s, const char* w) { return s.find(w) != std::string::npos; }
+static void expect(const char* what, const std::string& out, const char* want) {
+  check(what, has(out, want)); if (!has(out, want)) printf("    wanted \"%s\", got: %s\n", want, out.c_str()); }
 static Api a{A::setup, A::loop}, b{B::setup, B::loop}, c{C::setup, C::loop};
 static void pair(int rev = 2, double ppmA = 12, double ppmB = -9, double atB = 0.35 * S) { boot(UA, a, "A", 1, 0, ppmA, rev); boot(UB, b, "B", 2, atB, ppmB, rev); }
 // error of the two shared clocks against each other at one absolute instant, ms
@@ -72,7 +78,7 @@ static double clockErrMs(double now) { return (int32_t)(SHARED(B, UB) - SHARED(A
 
 int main(int argc, char** argv) {
   std::string s = argc > 1 ? argv[1] : "";
-  if (s == "list") { puts("stamps arm autooff standalone clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 wake-button cmd-burst ps-echo-lost luna-reset frames gate-times wake"); return 0; }
+  if (s == "list") { puts("stamps arm autooff standalone clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 wake-button cmd-burst ps-echo-lost luna-reset frames gate-times wake test-pass test-battery test-luna test-parts"); return 0; }
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
   if (s == "autooff" || s == "standalone" || s.rfind("clock", 0) == 0) UA.g.loopCostUs = UB.g.loopCostUs = 150;
@@ -198,6 +204,57 @@ int main(int argc, char** argv) {
     check("both sensors are back at 250 Hz within 500 ms of ARM", ta > 0 && tb > 0 && ta < 500e3 && tb < 500e3);
     disconnect(UA); runTo(UA.g.t + 5 * S); connect(UA); runTo(UA.g.t + 60 * S);
     check("an old app (never sends ARM) keeps both gates at 250 Hz", !UA.g.lunaLow && !UB.g.lunaLow);
+  } else if (s == "test-pass") {       // bring-up commands on a good pair of v3 boards
+    pair(3); UA.g.dist = [](double) { return 180; }; runTo(12 * S);
+    std::string o = say(UA, "test");
+    expect("TEST passes on a good board, and commands work in lower case", o, "TEST: ALL PASS");
+    expect("PEERS finds the other gate", say(UA, "PEERS"), "PEERS PASS");
+    expect("WATCH shows the live distance", say(UA, "WATCH", 1), "dist_cm=180");
+    UA.g.tones.clear(); say(UA, "BUZZ", 2); int hz = 0; for (auto& t : UA.g.tones) if (t.second) hz++;
+    check("BUZZ plays three tones and ends silent", hz == 3 && UA.g.toneHz == 0);
+    runTo(45 * S); expect("LUNA passes at 10 Hz when the gate is idle", say(UA, "LUNA"), "PASS (idle");
+    connect(UA); runTo(UA.g.t + 1 * S); write(UA, {0x38, 1}); runTo(UA.g.t + 1 * S); int w = UA.g.lunaWrites;
+    expect("every test refuses while a run is armed", say(UA, "TEST"), "BUSY");
+    check("and leaves the run armed at 250 Hz", A::appArmed && !UA.g.lunaLow && UA.g.lunaWrites == w);
+    write(UA, {0x38, 0}); runTo(UA.g.t + 1 * S); disconnect(UA); power(UB); runTo(UA.g.t + 7 * S);
+    expect("PEERS fails when the other gate is off", say(UA, "PEERS"), "PEERS FAIL: no other gate");
+  } else if (s == "test-battery") {
+    pair(2); runTo(6 * S); expect("a board still set to rev 2 says so", say(UA, "BATT"), "HWREV 3");
+    UC.g.battPinMv = 1950; boot(UC, c, "C", 3, UA.g.t, 0, 3); runTo(UC.g.t + 1 * S);
+    expect("reads twice the pin voltage", say(UC, "BATT"), "cell_mv=3900");
+    expect("a meter reading 10% away is refused", say(UC, "BATTCAL 4300"), "FAIL");
+    check("and nothing was saved", !UC.g.nvs.count("hw/bcal"));
+    expect("a sensible one is saved", say(UC, "BATTCAL 4000"), "PASS");
+    expect("and used", say(UC, "BATT"), "cell_mv=4000");
+    runTo(UC.g.t + 6 * S); check("and used for the battery the app sees", C::battMv >= 3998 && C::battMv <= 4001);
+    cur = &UC.g; C::battCal = 1; C::hwRevLoad(); check("and survives a restart", C::battCal > 1.02f && C::hwRev == 3);
+    C::paramsRestoreDefaults(); C::hwRevLoad(); check("and survives Restore defaults", C::battCal > 1.02f);
+    say(UC, "BATTCAL 0"); expect("BATTCAL 0 clears it", say(UC, "BATT"), "cell_mv=3900");
+    UC.g.battPinMv = 20;   expect("sense wire off", say(UC, "BATT"), "FAIL: no cell voltage");
+    UC.g.battPinMv = 2500; expect("5 V on the sense pin", say(UC, "BATT"), "FAIL: too high");
+    UC.g.battPinMv = 1500; expect("flat cell", say(UC, "BATT"), "FAIL: cell flat");
+  } else if (s == "test-luna") {       // each wiring fault gives its own message
+    pair(3); runTo(6 * S); UA.g.lunaAlive = false; runTo(9 * S);
+    expect("no power or no pin 3 wire", say(UA, "LUNA"), "FAIL: no data at all");
+    UA.g.lunaAlive = true; UA.g.lunaNext = UA.g.t; UA.g.lunaGarbled = true; runTo(12 * S);
+    expect("bytes that are not frames", say(UA, "LUNA"), "FAIL: bytes but no valid frames");
+    UC.g.lunaDeaf = UC.g.lunaResetTo100 = true; boot(UC, c, "C", 3, UA.g.t, 0, 3); bool sawIt = false;
+    for (int i = 0; i < 12; i++) { runTo(UC.g.t + 1 * S); sawIt |= has(say(UC, "LUNA"), "The wire on LUNA1 pin 2"); }
+    check("a sensor that never hears a command (pin 2 wire)", sawIt);
+  } else if (s == "test-parts") {
+    pair(3); runTo(6 * S);
+    UA.g.serialOut.clear(); std::string o = say(UA, "BTN", 1);
+    UA.g.pin[4] = 0; runTo(UA.g.t + 0.2 * S); UA.g.pin[4] = 1; runTo(UA.g.t + 0.3 * S);
+    check("one button is not a pass", !has(UA.g.serialOut, "BTN PASS"));
+    tapB1(UA, 0.2); runTo(UA.g.t + 0.3 * S); expect("both buttons are", UA.g.serialOut, "BTN PASS");
+    A::saState = A::SA_READY; UA.g.pin[4] = 0; o = say(UA, "BTN", 16); UA.g.pin[4] = 1;
+    expect("a stuck button is named", o, "B2 stuck down"); expect("a dead one too", o, "B1 never read");
+    A::saState = A::SA_READY; runTo(UA.g.t + 1 * S);
+    expect("the display lights up", say(UA, "OLED"), "Every pixel is lit"); int r = UA.g.renders; A::saState = A::SA_READY; A::lastRender[0] = 0;   /* a redraw is due */
+    runTo(UA.g.t + 2 * S); check("and stays lit for the test", UA.g.renders == r);
+    runTo(UA.g.t + 2 * S); check("then goes back to normal", UA.g.renders > r);
+    UA.g.oledAddr = 0x3D; expect("a display on the other address", say(UA, "OLED"), "set to 0x3D");
+    UA.g.hasOled = false; expect("no display", say(UA, "OLED"), "FAIL: nothing answers");
   } else { printf("  FAIL  unknown scenario\n"); return 2; }
   return fails ? 1 : 0;
 }

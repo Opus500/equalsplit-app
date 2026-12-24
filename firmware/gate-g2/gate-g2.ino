@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b2 (b1 + audit fixes)"
+#define FW_BUILD "gate-g2-b3 (b2 + bring-up tests)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -228,6 +228,7 @@ struct PersistBlob { uint32_t magic; uint16_t ver; uint16_t crc; Params p; };
 static_assert(sizeof(Params) == 16, "Params layout must match the f2 (v1) blob");
 static_assert(sizeof(PersistBlob) == 24, "PersistBlob layout must match the f2 (v1) blob");
 
+bool detectDisplay();
 // ===================== g2: hardware revision, extra params ==================
 uint8_t hwRev = 2;                 // NVS "hw"/"rev"; missing = 2 (every unit in the field)
 struct ExtParams { uint8_t buzzerEnable; uint16_t oledDimS; uint16_t oledOffS; uint16_t autoOffMin; };
@@ -256,6 +257,7 @@ uint8_t  lunaEcho[8]; uint8_t lunaEchoLen = 0; bool lunaEchoNew = false;
 uint8_t  lunaBuf[16]; uint8_t lunaPos = 0; uint8_t lunaNeed = 0;
 // rate measurement
 uint32_t lunaFramesThisSec = 0, lunaFps = 0;
+uint32_t lunaBytesNow = 0, lunaBadNow = 0, lunaBytesSec = 0, lunaBadSec = 0;   // for the LUNA test only
 uint8_t  lunaSlowSecs = 0;         // consecutive 1 s windows under 200 frames at full rate
 unsigned long lunaRepairMs = 0;
 unsigned long lunaFpsWindowMs = 0;
@@ -300,6 +302,7 @@ const unsigned long GATE_INFO_PERIOD_MS = 2000;
 // ===================== g2: battery (rev 3) =================================
 uint32_t battAccum = 0; uint8_t battN = 0;
 unsigned long battNextMs = 0;
+float    battCal = 1.0f;           // meter / reading, NVS "hw"/"bcal", set by BATTCAL
 float    battEmaMv = 0;            // smoothed CELL millivolts (pin x2)
 uint16_t battMv = 0;               // published cell mV, 0 = no reading yet
 uint8_t  battPct = 0xFF;           // published %, 0xFF = not sensed
@@ -314,6 +317,7 @@ const Tone PAT_FINISH[] = { {3200, 120}, {0, 60}, {3200, 120} };
 const Tone PAT_LOWBAT[] = { {1800, 150}, {0, 100}, {1800, 150} };
 const Tone PAT_ERROR[]  = { {1500, 400} };
 const Tone PAT_SET[]    = { {2000, 250} };
+const Tone PAT_TEST[]   = { {2000, 400}, {0, 150}, {2700, 400}, {0, 150}, {3200, 400} };
 const Tone* patSteps = nullptr; uint8_t patLen = 0, patIdx = 0;
 unsigned long patStepEndMs = 0;
 bool     patPlaying = false;
@@ -329,6 +333,9 @@ unsigned long lastActivityMs = 0;  // buttons, state changes, phone, ARM
 uint8_t  oledLevel = 2;            // 2 = full, 1 = dim, 0 = off
 char     serBuf[24]; uint8_t serPos = 0;
 unsigned long loopLastUs = 0, loopMaxUs = 0;
+// bring-up tests in progress (testService); 0 = not running
+unsigned long btnTestEndMs = 0, watchEndMs = 0, watchLastMs = 0, oledTestEndMs = 0;
+uint8_t  btnSeen = 0;              // bit0/1 = B1/B2 pressed, bit2/3 = released again
 
 // ===================== beam / button / buzzer emit state ===================
 bool v2LastBeam = false;
@@ -631,6 +638,7 @@ void setLunaFrameRate(uint8_t fps) {
 bool readLuna(int16_t &dist) {
   while (Serial2.available() > 0) {
     uint8_t c = (uint8_t)Serial2.read();
+    lunaBytesNow++;
     if (lunaPos == 0) {
       if (c == 0x59 || c == 0x5A) { lunaBuf[0] = c; lunaPos = 1; lunaNeed = (c == 0x59) ? 9 : 0; }
       continue;
@@ -656,7 +664,7 @@ bool readLuna(int16_t &dist) {
     uint8_t kind = lunaBuf[0];
     uint8_t n = lunaNeed;
     lunaPos = 0;
-    if (!ok) continue;
+    if (!ok) { lunaBadNow++; continue; }
     if (kind == 0x59) {
       dist = lunaBuf[2] | (lunaBuf[3] << 8);
       lunaLastDist = (uint16_t)dist;
@@ -1457,8 +1465,9 @@ void oledPump() {
 // ===================== g2: hardware revision + extra params ================
 void hwRevLoad() {
   hwRev = 2;
-  if (prefs.begin("hw", true)) { hwRev = prefs.getUChar("rev", 2); prefs.end(); }
+  if (prefs.begin("hw", true)) { hwRev = prefs.getUChar("rev", 2); battCal = prefs.getFloat("bcal", 1.0f); prefs.end(); }
   if (hwRev != 2 && hwRev != 3) hwRev = 2;        // garbage -> the safe, field-wide value
+  if (!(battCal >= 0.90f && battCal <= 1.10f)) battCal = 1.0f;
 }
 void extParamsLoad() {
   extParamsDefaults();
@@ -1660,7 +1669,7 @@ void battService(unsigned long nowMs) {
   if (timingActive(nowMs)) return;
   battAccum += analogReadMilliVolts(BATT_PIN_V3);
   if (++battN < 32) return;
-  float cellMv = (battAccum / 32.0f) * 2.0f;
+  float cellMv = (battAccum / 32.0f) * 2.0f * battCal;
   battAccum = 0; battN = 0;
   battEmaMv = (battEmaMv <= 0) ? cellMv : battEmaMv + 0.25f * (cellMv - battEmaMv);
   battMv = (uint16_t)battEmaMv;
@@ -1822,6 +1831,173 @@ void autoOffService(unsigned long nowMs) {
   esp_deep_sleep_start();
 }
 
+// ===================== g2: bring-up tests over serial (docs/V3-BRING-UP.md) ==
+// One line in, one line out, ending PASS or FAIL plus what to look at. They refuse
+// to run while anything is timing: printing blocks the loop, and BATTCAL writes flash.
+bool testBusy(unsigned long nowMs) {
+  if (!timingActive(nowMs) && !(bleConnected && !appArmSeen)) return false;
+  Serial.println("BUSY: a run is armed or an old app is connected. Finish it or disconnect the phone");
+  return true;
+}
+bool needRev3() {
+  if (hwRev >= 3) return true;
+  Serial.println("FAIL: this board is set to rev 2. On a v3 board send HWREV 3 first");
+  return false;
+}
+uint16_t battPinMv() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 64; i++) sum += analogReadMilliVolts(BATT_PIN_V3);
+  return (uint16_t)(sum / 64);
+}
+bool testBatt() {
+  if (!needRev3()) return false;
+  uint16_t pin = battPinMv();
+  uint16_t cell = (uint16_t)(pin * 2.0f * battCal);
+  Serial.printf("BATT pin_mv=%u cell_mv=%u pct=%u cal=%.3f%s  ", (unsigned)pin, (unsigned)cell,
+                (unsigned)battPercentFromMv(cell), (double)battCal, battCal == 1.0f ? " (not calibrated)" : "");
+  if (pin < 100)  { Serial.println("FAIL: no cell voltage. Battery1 pin 1, R5, R6"); return false; }
+  if (pin > 2200) { Serial.println("FAIL: too high. Is 5 V on Battery1 pin 1? Or R6 open"); return false; }
+  if (cell < 3300) { Serial.println("FAIL: cell flat, or R5/R6 wrong. Measure the cell"); return false; }
+  Serial.println("PASS");
+  return true;
+}
+// mv = the cell on a multimeter, 0 = forget the calibration.
+void battCalibrate(int mv) {
+  if (!needRev3()) return;
+  float c = 1.0f;
+  if (mv != 0) {
+    if (mv < 3000 || mv > 4300) { Serial.println("BATTCAL FAIL: give the cell in millivolts, e.g. BATTCAL 3987"); return; }
+    uint16_t pin = battPinMv();
+    c = pin ? mv / (pin * 2.0f) : 0;
+    if (c < 0.90f || c > 1.10f) {
+      Serial.printf("BATTCAL FAIL: pin_mv=%u is more than 10%% from the meter. Not saved. Check R5, R6 and the meter\n", (unsigned)pin);
+      return;
+    }
+  }
+  if (!prefs.begin("hw", false)) { Serial.println("BATTCAL FAIL: could not save"); return; }
+  if (mv) prefs.putFloat("bcal", c); else prefs.remove("bcal");
+  prefs.end();
+  battCal = c; battEmaMv = 0; battAccum = 0; battN = 0;   // no blend of old and new
+  Serial.printf("BATTCAL saved cal=%.3f  PASS\n", (double)battCal);
+}
+bool testLuna() {
+  Serial.printf("LUNA frames/s=%lu bytes/s=%lu bad/s=%lu dist_cm=%u strength=%u mode=%s rate250=%s  ",
+                (unsigned long)lunaFps, (unsigned long)lunaBytesSec, (unsigned long)lunaBadSec,
+                (unsigned)lunaLastDist, (unsigned)lunaLastAmp,
+                lunaLow ? "power-saving" : (lunaWaking ? "waking" : "normal"), lunaRateOk ? "confirmed" : "unconfirmed");
+  if (lunaBytesSec == 0) { Serial.println("FAIL: no data at all. 5 V on LUNA1 pin 1, then the wire on pin 3"); return false; }
+  if (lunaFps == 0) { Serial.println("FAIL: bytes but no valid frames. Wrong baud rate or a bad connection"); return false; }
+  if (lunaLow && lunaFps >= 8 && lunaFps <= 12) { Serial.println("PASS (idle, 10 a second)"); return true; }
+  if (lunaFps >= 240 && lunaFps <= 260) { Serial.println("PASS"); return true; }
+  if (lunaWaking || lunaPend != LP_NONE) { Serial.println("changing speed, ask again in 2 s"); return false; }
+  Serial.println(lunaRateOk ? "FAIL: wrong rate. Frames are being lost, or the 5 V supply dips"
+                            : "FAIL: it talks but does not listen. The wire on LUNA1 pin 2");
+  return false;
+}
+bool testOled() {
+  bool at3C = detectDisplay();
+  Wire.beginTransmission(0x3D);
+  bool at3D = (Wire.endTransmission() == 0);
+  Serial.printf("OLED 0x3C=%s 0x3D=%s  ", at3C ? "yes" : "no", at3D ? "yes" : "no");
+  if (!at3C) {
+    Serial.println(at3D ? "FAIL: it is set to 0x3D. Move the address link on the module"
+                        : "FAIL: nothing answers. Module pin order (GND, VCC, SCL, SDA), then the solder joints");
+    return false;
+  }
+  if (!has_display) { Serial.println("FAIL: it answers now but not at power-up. Restart the gate"); return false; }
+  Serial.println("PASS");
+  return true;
+}
+bool testPeers(unsigned long nowMs) {
+  bool ok = false;
+  Serial.printf("PEERS me=%02X:%02X:%02X:%02X:%02X:%02X set=%u role=%s synced=%s\n", myMac[0], myMac[1], myMac[2],
+                myMac[3], myMac[4], myMac[5], (unsigned)bootedSetNumber, isMaster ? "master" : "follower", timeSynced ? "yes" : "no");
+  for (int i = 0; i < PEER_SLOTS; i++) {
+    if (!peerLastMs[i]) continue;
+    unsigned long age = ageMs(nowMs, peerLastMs[i]);
+    bool same = peerSet[i] == bootedSetNumber;
+    Serial.printf("  %02X:%02X:%02X:%02X:%02X:%02X set=%u heard %lu ms ago%s\n", peerMacs[i][0], peerMacs[i][1], peerMacs[i][2],
+                  peerMacs[i][3], peerMacs[i][4], peerMacs[i][5], (unsigned)peerSet[i], (unsigned long)age, same ? "" : " (another set)");
+    if (same && age < PEER_TIMEOUT_MS) ok = true;
+  }
+  if (!ok) Serial.println("PEERS FAIL: no other gate on this set. Is it on, nearby, and on the same set number?");
+  else if (!timeSynced) Serial.println("PEERS FAIL: gate heard but clocks not synced. Wait 10 s and ask again");
+  else Serial.println("PEERS PASS");
+  return ok && timeSynced;
+}
+void testButtonsStart(unsigned long nowMs) {
+  btnSeen = 0; btnTestEndMs = nowMs + 15000;
+  if (btnTestEndMs == 0) btnTestEndMs = 1;
+  Serial.printf("BTN now: B1=%s B2=%s. Press and release each within 15 s\n",
+                digitalRead(BUTTON1_PIN) == LOW ? "DOWN" : "up", digitalRead(BUTTON2_PIN) == LOW ? "DOWN" : "up");
+}
+// The two tests that take time run from loop(), so the gate keeps working meanwhile.
+void testService(unsigned long nowMs) {
+  if (oledTestEndMs && (timingActive(nowMs) || (long)(nowMs - oledTestEndMs) >= 0)) { oledTestEndMs = 0; lastRender[0] = '\0'; }
+  if (btnTestEndMs) {
+    const int pins[2] = { BUTTON1_PIN, BUTTON2_PIN };
+    for (int i = 0; i < 2; i++) {
+      bool down = digitalRead(pins[i]) == LOW;
+      uint8_t pressed = 1 << i, released = 4 << i;
+      if (down && !(btnSeen & pressed)) { btnSeen |= pressed; Serial.printf("  B%d pressed\n", i + 1); }
+      if (!down && (btnSeen & pressed) && !(btnSeen & released)) { btnSeen |= released; Serial.printf("  B%d released\n", i + 1); }
+    }
+    if (btnSeen == 0x0F) { btnTestEndMs = 0; Serial.println("BTN PASS"); }
+    else if ((long)(nowMs - btnTestEndMs) >= 0) {
+      btnTestEndMs = 0;
+      for (int i = 0; i < 2; i++) {
+        if (!(btnSeen & (1 << i))) Serial.printf("BTN FAIL: B%d never read as pressed. Switch, or its wire to the chip\n", i + 1);
+        else if (!(btnSeen & (4 << i))) Serial.printf("BTN FAIL: B%d stuck down. Solder bridge, or the switch turned 90 degrees\n", i + 1);
+      }
+    }
+  }
+  if (watchEndMs) {
+    if (timingActive(nowMs) || (long)(nowMs - watchEndMs) >= 0) { watchEndMs = 0; Serial.println("WATCH ended"); }
+    else if (ageMs(nowMs, watchLastMs) >= 200) {
+      watchLastMs = nowMs;
+      Serial.printf("dist_cm=%u strength=%u beam=%s\n", (unsigned)lunaLastDist, (unsigned)lunaLastAmp, v2LastBeam ? "BROKEN" : "clear");
+    }
+  }
+}
+// True when the line was one of the bring-up commands.
+bool testCommand(const char* c, unsigned long nowMs) {
+  bool batt = strcmp(c, "BATT") == 0, cal = strncmp(c, "BATTCAL ", 8) == 0, buzz = strcmp(c, "BUZZ") == 0;
+  bool luna = strcmp(c, "LUNA") == 0, watch = strcmp(c, "WATCH") == 0, oled = strcmp(c, "OLED") == 0;
+  bool btn = strcmp(c, "BTN") == 0, peers = strcmp(c, "PEERS") == 0, all = strcmp(c, "TEST") == 0;
+  if (!(batt || cal || buzz || luna || watch || oled || btn || peers || all)) return false;
+  if (testBusy(nowMs)) return true;
+  if (batt) testBatt();
+  if (cal) battCalibrate(atoi(c + 8));
+  if (luna) testLuna();
+  if (peers) testPeers(nowMs);
+  if (btn) testButtonsStart(nowMs);
+  if (watch) { watchEndMs = nowMs + 30000; if (watchEndMs == 0) watchEndMs = 1; }
+  if (buzz && needRev3()) {                    // sounds even with beeps turned off
+    buzzPlay(PAT_TEST, 5, true);
+    Serial.println("BUZZ playing 2000, 2700, 3200 Hz. PASS if you hear three rising tones");
+  }
+  if (oled && testOled()) {
+    markActivity();
+    u8g2.clearBuffer(); u8g2.drawBox(0, 0, 128, 64); u8g2.sendBuffer();
+    oledStep = OLED_STEPS;                     // drop any half-sent normal frame
+    oledTestEndMs = nowMs + 3000; if (oledTestEndMs == 0) oledTestEndMs = 1;
+    Serial.println("  Every pixel is lit for 3 s. PASS if there are no dark lines or dots");
+  }
+  if (all) {
+    int failed = 0;
+    Serial.printf("TEST %s hwrev=%u\n", FW_BUILD, (unsigned)hwRev);
+    if (!testBatt()) failed++;
+    if (!testLuna()) failed++;
+    if (!testOled()) failed++;
+    bool b1 = digitalRead(BUTTON1_PIN) == LOW, b2 = digitalRead(BUTTON2_PIN) == LOW;
+    Serial.printf("BUTTONS B1=%s B2=%s  %s\n", b1 ? "DOWN" : "up", b2 ? "DOWN" : "up", (b1 || b2) ? "FAIL: one reads pressed" : "PASS");
+    if (b1 || b2) failed++;
+    if (!testPeers(nowMs)) failed++;
+    if (failed) Serial.printf("TEST: %d FAILED\n", failed); else Serial.println("TEST: ALL PASS. Still to do by hand: BUZZ, OLED, BTN");
+  }
+  return true;
+}
+
 // ===================== g2: USB serial commands =============================
 //   HWREV 2|3   store the board revision (provisioning, once at flashing) and reboot
 //   HWREV?      print it
@@ -1831,7 +2007,7 @@ void serialService() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\r') continue;
-    if (c != '\n') { if (serPos < sizeof(serBuf) - 1) serBuf[serPos++] = c; continue; }
+    if (c != '\n') { if (serPos < sizeof(serBuf) - 1) serBuf[serPos++] = (char)toupper(c); continue; }
     serBuf[serPos] = '\0'; serPos = 0;
     if (strcmp(serBuf, "HWREV?") == 0) {
       Serial.printf("HWREV %u\n", (unsigned)hwRev);
@@ -1850,8 +2026,10 @@ void serialService() {
                     (unsigned)hwRev, (unsigned)battMv, (unsigned)battPct, battLow ? 1u : 0u,
                     bleConnected ? 1u : 0u, appArmSeen ? 1u : 0u, appArmed ? 1u : 0u);
       loopMaxUs = 0;
+    } else if (testCommand(serBuf, millis())) {
+      // handled
     } else if (serBuf[0]) {
-      Serial.println("commands: HWREV 2|3, HWREV?, LOOPSTAT");
+      Serial.println("commands: HWREV 2|3, HWREV?, LOOPSTAT, TEST, BATT, BATTCAL <mV>, BUZZ, LUNA, WATCH, OLED, BTN, PEERS");
     }
   }
 }
@@ -2081,13 +2259,15 @@ void loop() {
   previewService(now);
   oledService(now);
   serialService();
+  testService(now);
   autoOffService(now);
   if ((now - lunaFpsWindowMs) >= 1000) {
     lunaFps = lunaFramesThisSec; lunaFramesThisSec = 0; lunaFpsWindowMs = now;
+    lunaBytesSec = lunaBytesNow; lunaBadSec = lunaBadNow; lunaBytesNow = lunaBadNow = 0;
     if (lunaLow || lunaWaking || lunaPend != LP_NONE || lunaFps >= 200) lunaSlowSecs = 0;
     else if (lunaSlowSecs < 250) lunaSlowSecs++;
   }
-  if (has_display) {
+  if (has_display && !oledTestEndMs) {
     if (oledStep < OLED_STEPS) oledPump();
     else if ((now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
   }
