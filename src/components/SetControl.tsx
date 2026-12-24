@@ -89,7 +89,7 @@ export function SetControl({
     [gate],
   );
 
-  return (
+  const row = (
     <View style={styles.wrap}>
       {showSet ? (
         connected && currentSet ? (
@@ -149,6 +149,13 @@ export function SetControl({
         onClose={() => setOpen(false)}
         onPick={onPick}
       />
+    </View>
+  );
+  if (!gate.connectNote) return row;
+  return (
+    <View>
+      {row}
+      <Text style={styles.connectNote}>{gate.connectNote}</Text>
     </View>
   );
 }
@@ -313,6 +320,7 @@ function SetPickerModal({
 }
 
 const styles = StyleSheet.create({
+  connectNote: { color: '#94a3b8', fontSize: 12, marginTop: -4, paddingBottom: 6 },
   wrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   badge: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
   badgeText: { color: '#fff', fontSize: 12, fontWeight: '800', letterSpacing: 0.5 },
