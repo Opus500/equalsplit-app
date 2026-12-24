@@ -183,6 +183,19 @@ console.log('\n6. reconnecting');
   check('ten failures give up', await reconnectLoop({ ...base, connect: async () => { throw new Error('x'); } }), 'gave-up');
 }
 
+console.log('\n6b. why there is no gate');
+{
+  const { connectionNote: note } = await import('../src/ble/connectionNote.ts');
+  check('Bluetooth off, and not allowed, each say so', [note('idle', 'PoweredOff', null), note('idle', 'Unauthorized', null)].map((n) => /off/.test(n) + '/' + /not allowed/.test(n)), ['true/false', 'false/true']);
+  check('Bluetooth off outranks an old failure', /Bluetooth is off/.test(note('idle', 'PoweredOff', 'none-found')));
+  check('nothing found, and no answer', [/No gates found/.test(note('idle', 'PoweredOn', 'none-found')), /did not answer/.test(note('idle', 'PoweredOn', 'no-answer'))], [true, true]);
+  check('quiet while busy, connected, at launch and after Disconnect', [note('scanning', 'PoweredOn', 'none-found'), note('connected', 'PoweredOn', 'no-answer'), note('idle', 'Unknown', null), note('idle', 'PoweredOn', null)], [null, null, null, null]);
+  const gp = readFileSync(new URL('../src/ble/GateProvider.tsx', import.meta.url), 'utf8').replace(/\r/g, '');
+  check('each way of ending without a gate sets a reason', [(gp.match(/setFailure\('no-answer'\)/g) ?? []).length, (gp.match(/setFailure\('none-found'\)/g) ?? []).length], [2, 1]);
+  check('a new attempt or Disconnect clears it', (gp.match(/setFailure\(null\)/g) ?? []).length, 3);
+  check('and it is on screen', /<Text style=\{styles\.connectNote\}>\{gate\.connectNote\}/.test(readFileSync(new URL('../src/components/SetControl.tsx', import.meta.url), 'utf8')));
+}
+
 console.log('\n7. the provider and screens use all this');
 {
   const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');

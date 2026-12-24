@@ -171,10 +171,11 @@ export function SetControl({
         .filter((g) => g.id != null && g.role != null && v2.hw[g.id]?.blocked)
         .map((g) => (g.role === 'start' ? 'start' : 'finish'))
     : [];
-  if (!batteries.length && !blocked.length) return row;
+  if (!batteries.length && !blocked.length && !gate.connectNote) return row;
   return (
     <View>
       {row}
+      {gate.connectNote ? <Text style={styles.connectNote}>{gate.connectNote}</Text> : null}
       {blocked.map((r) => (
         <Text key={r} style={styles.blockedLine} numberOfLines={1}>
           Something is in front of the {r} gate
@@ -359,6 +360,7 @@ function SetPickerModal({
 }
 
 const styles = StyleSheet.create({
+  connectNote: { color: '#94a3b8', fontSize: 12, marginTop: -4, paddingBottom: 6 },
   wrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   badge: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
   badgeText: { color: '#fff', fontSize: 12, fontWeight: '800', letterSpacing: 0.5 },

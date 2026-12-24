@@ -38,6 +38,7 @@ import {
   type ClockSyncResult,
   type PingSample,
 } from './clockSync';
+import { connectionNote, type ConnectFailure } from './connectionNote';
 import { reconnectLoop } from './reconnect';
 
 const perfNow = () =>
@@ -59,6 +60,8 @@ type EventListener = (raw: Uint8Array, parsed: GateEvent | null, atMs: number) =
 
 type GateContextValue = {
   adapterOn: boolean;
+  /** Why there is no gate, in words, or null. */
+  connectNote: string | null;
   status: ConnStatus;
   devices: Device[];
   device: Device | null;
@@ -99,7 +102,9 @@ async function ensureAndroidPermissions(): Promise<boolean> {
 }
 
 export function GateProvider({ children }: { children: ReactNode }) {
-  const [adapterOn, setAdapterOn] = useState(false);
+  const [adapter, setAdapter] = useState('Unknown');
+  const adapterOn = adapter === 'PoweredOn';
+  const [failure, setFailure] = useState<ConnectFailure>(null);
   const [status, setStatus] = useState<ConnStatus>('idle');
   const [devices, setDevices] = useState<Record<string, Device>>({});
   const [device, setDevice] = useState<Device | null>(null);
@@ -122,7 +127,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
   const statusPingRef = useRef<((gateUs: number, atMs: number) => void) | null>(null);
 
   useEffect(() => {
-    const s = onBleStateChange((st) => setAdapterOn(st === 'PoweredOn'));
+    const s = onBleStateChange((st) => setAdapter(st));
     return () => s.remove();
   }, []);
 
@@ -282,6 +287,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
     });
     if (res === 'gave-up') {
       deviceRef.current = null;
+      setFailure('no-answer');
       setStatus('idle');
     }
   }, [attachDevice]);
@@ -298,13 +304,17 @@ export function GateProvider({ children }: { children: ReactNode }) {
       if (scanTimer.current) clearTimeout(scanTimer.current);
       intentionalRef.current = false;
       const seq = ++linkSeq.current;
+      setFailure(null);
       setStatus('connecting');
       try {
         const d = await connect(target);
         if (linkSeq.current === seq) attachDevice(d);
         else d.cancelConnection().catch(() => {}); // no longer the one asked for
       } catch {
-        if (linkSeq.current === seq) setStatus('idle');
+        if (linkSeq.current === seq) {
+          setFailure('no-answer');
+          setStatus('idle');
+        }
       }
     },
     [attachDevice],
@@ -333,6 +343,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
   // so a scan would find nothing (the "needs an app restart" wedge).
   const quickConnect = useCallback(async () => {
     if (!(await ensureAndroidPermissions())) return;
+    setFailure(null);
     setStatus('scanning');
     const held = await heldGateConnections();
     if (held.length) {
@@ -375,6 +386,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
     scanTimer.current = setTimeout(() => {
       if (!claimed) {
         stopScan();
+        setFailure('none-found');
         setStatus((s) => (s === 'scanning' ? 'idle' : s));
       }
     }, 12000);
@@ -382,6 +394,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(async () => {
     intentionalRef.current = true; // stop any auto-reconnect loop
+    setFailure(null);
     linkSeq.current += 1;
     const d = deviceRef.current;
     deviceRef.current = null;
@@ -543,6 +556,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
 
   const value: GateContextValue = {
     adapterOn,
+    connectNote: connectionNote(status, adapter, failure),
     status,
     devices: Object.values(devices),
     device,
