@@ -780,7 +780,11 @@ void v2ProcessInbound() {
         notifyEvent(f, len);
       }
     } else if (peerVerdict(src, now) == 1) {
-      v2HandleFrame(f, len);                   // same-set member: full processing
+      // a4: a clock reply counts only from OUR time master. A spare gate that has just
+      // been switched on believes it is the master until it hears a lower MAC, and
+      // answers clock pings with its own, unrelated clock.
+      bool strangerPong = f[0] == V2_TIME_SYNC && len >= 2 && f[1] == TS_PONG && memcmp(src, lowestMac, 6) != 0;
+      if (!strangerPong) v2HandleFrame(f, len);   // same-set member: full processing
     }                                          // foreign/unknown sender: dropped
     v2RxTail = (v2RxTail + 1) % V2_RX_SLOTS;
   }
