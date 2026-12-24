@@ -20,23 +20,35 @@ sunlight range.
 - [ ] Old app (store build) with a gate set to 2.5 m: the old app times normally at 2.5 m (it never touches the value).
 
 ## Outdoor detection
-For each cutoff of **1, 2, 2.5, 3 and 4 m**, set the cutoff, stand a runner at about that
-distance minus 0.2 m from the gate, and do:
-- [ ] Sun and shade
-- [ ] Dark clothing and light clothing
-- [ ] At sprint speed through the beam, at least 10 passes each. Record missed passes.
+Start with the hardest case only: **dark clothing in full sun**. For each cutoff, set it on
+both gates, then sprint through the beam about **0.2 m inside the cutoff**, 10 passes. Record
+misses (a pass the gate did not time).
 
-Fill in misses out of 10:
+| Cutoff | Run at | Full sun, dark clothing: misses / 10 |
+|---|---|---|
+| 1.0 m | 0.8 m | |
+| 2.5 m | 2.3 m | |
+| 4.0 m | 3.8 m | |
 
-| Cutoff | Sun / dark | Sun / light | Shade / dark | Shade / light |
+- [ ] **Only at a cutoff that missed at least once**: repeat at that cutoff in shade (dark
+  clothing) and in full sun with light clothing, 10 passes each. Skip this if nothing missed.
+
+| Cutoff that missed | Shade, dark clothing: misses / 10 | Full sun, light clothing: misses / 10 |
+|---|---|---|
+| | | |
+
+- [ ] **False triggers** (a break with nobody there), during any of the above: log each one.
+  a3 shows neither distance nor strength (it prints no sensor readings on serial and discards
+  strength), so log what you can see:
+
+| Time | Cutoff | Sun position (behind gate / behind runner / side) | Lane / background | What happened |
 |---|---|---|---|---|
-| 1.0 m | | | | |
-| 2.0 m | | | | |
-| 2.5 m | | | | |
-| 3.0 m | | | | |
-| 4.0 m | | | | |
+| | | | | |
 
-- [ ] **False triggers in the sun** (a break with nobody there): for each one, log the distance and signal strength. **a3 cannot show either**: it prints no sensor readings on serial and discards strength. On an a3 pair, note the time, cutoff, sun angle and lane, and repeat the sun tests later on gate-g2-b1, whose live preview shows both. A strength of 65535 means the sensor is overexposed by sunlight.
+- [ ] **Only if a3 actually false-triggered**: repeat those conditions on gate-g2-b1 and read
+  distance and strength from the live preview (a strength of 65535 means overexposed). Leave
+  this out if the a3 log is empty.
+
 - [ ] Something sitting inside the cutoff (a fence, wall or pole behind the lane): note the cutoff at which it starts to block the gate. A gate held "broken" never reports a crossing, so drills don't start.
 
 ## Timing unchanged at the default
