@@ -1,55 +1,68 @@
-# Summary: audit, tests, bring-up and update plan
+# Summary
 
-All six items are done as code or documents, but **nothing has run on a real gate or phone yet.** The
-evidence is a PC simulator running the real firmware, and the app's code run against fake gates.
-Nothing was merged, no App Store build was made, and `gate-g1`, `feature/detect-distance` and
-`feature/gate-v3` are unchanged.
+**Nothing here has run on a real gate or phone.** The evidence is a PC simulator that runs the real gate
+code, and the app's code run against fake gates. Nothing was merged and no App Store build was made. The
+field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 
 ## Read this first
-**In the simulator, a3 gets some Timer splits wrong by 10–30 ms.** The gate stops reading its sensor
-while it redraws the running clock, and the two gate clocks can drift apart. About 1 split in 5 was
-more than 5 ms out. This is separate from the slider, but it can make your ball-drop check look bad.
-It is fixed in g2-b3, not in a3. See `QUESTIONS.md`, questions 1 and 3.
+1. **a3's timing fault still stands after I tried to disprove it, but it depends on the display.** With a
+   display on the finish gate, 23–37% of simulated Timer splits are more than 5 ms out, nearly always too
+   long. With no display, under 1%. The July ball-drop pass used a setup where it would not show.
+   `TIMING-CHECK.md` says what is proven and what is assumed.
+2. **`gate-g1-a4` fixes it in the simulator** (under 1% in every setup). It is a3 plus seven fixes, with no
+   new features. It has not been flashed. Label the gates: the app cannot tell a4 from a3.
+3. **`BALL-DROP.md` settles it on real gates.** One page, four builds, 20 drops each.
+4. **On a3, keep spare gates off, or on another set number, while you test.** Switching on a third gate on the
+   same set can throw the clocks out by up to 30 s for up to 10 s. This is new since the last summary.
 
 ## What is where
 
 | Branch | From | Holds |
 |---|---|---|
-| `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 gates |
-| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b3`, the simulator, and every document below |
+| `fix/gate-g1-a4` | `feature/video-stage3` | Firmware `gate-g1-a4`, the simulator, and `GATE-G1-A4.md`. No app changes |
+| `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 and a4 |
+| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b4`, the simulator, and every other document |
+
+## This round
 
 | Item | Result | Where |
 |---|---|---|
-| 1. Bug hunt | 11 firmware and 9 app bugs, each with a reproduction. All fixed on the branches; field gates still have the ones marked a3 | `BUG-AUDIT.md` |
-| 2. Tests | Timing maths, message parsing, capabilities, gate setup and reconnects, and 26 firmware scenarios | `scripts/verify-timing.mjs`, `verify-session.mjs`, `verify-firmware.mjs` |
-| 3. Bring-up | Nine serial commands with pass/fail, and a guide with a "no data" section | `V3-BRING-UP.md` |
-| 4. App states | The clear bugs are fixed; seven design changes listed, none built | `APP-STATES.md` |
-| 5. Gate updates | Plan only | `OTA-PLAN.md` |
-| 6. Decisions | Nine questions, each with my pick | `QUESTIONS.md` |
+| 1. a4 | Built. All 24 simulated scenarios pass; a3 fails 11 of them. Compiles at 91% of the app space, about the same as a3 | `GATE-G1-A4.md` |
+| 2. Disprove the finding | Could not. "1 in 5" was too simple and is now given per setup | `TIMING-CHECK.md` |
+| 3. Ball-drop sheet | One page, with what each result means | `BALL-DROP.md` |
+| 4. Review of my own fixes | Ten faults of mine, all fixed with tests. The worst could have saved a nonsense time after a battery swap | `BUG-AUDIT.md`, "Faults in my own fixes" |
+| 5. This summary | | |
+
+From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-V3-TEST.md`. The bring-up guide's
+5 V limit is now 5.2 V, the sensor's maximum.
 
 ## What you need to test, in order
-1. **Your current plan first:** steps 1–13 on `feature/detect-distance` with an a3 pair. Read question 3
-   before the ball drop.
-2. **App fixes, a3 pair, `fix/detect-distance-audit`** (about seven checks):
+1. **Steps 1–13 on `feature/detect-distance`, a3 pair.** For the ball drop, use columns A and B of
+   `BALL-DROP.md` (question 3).
+2. **Columns C and D of the sheet:** displays unplugged, then a4 on both gates.
+3. **After you say 1–13 pass: the app fixes, `fix/detect-distance-audit`:**
    - Switch the finish gate off after setup. Within about 20 s the app names it. Switch it on and it rejoins.
-   - Swap the battery in one gate. It rejoins without you touching the app.
+   - Do that again, but tap Retry while the gate is off. It still rejoins.
+   - Swap the battery in each gate in turn. It rejoins by itself. If it is the gate that keeps time, runs
+     are not saved for about 10 s; that is deliberate.
    - Switch the connected gate off mid-rep. The app says the rep was not timed.
    - Switch the connected gate off, tap Cancel while "Reconnecting", switch it on. It stays disconnected.
+   - Double-tap Connect. It connects once and stays connected.
    - Tap Connect with Bluetooth off, then with both gates off. Each gives a reason.
    - Leave a rest rep running in Modes, then time someone on the Timer. Only the Timer run is saved.
    - Time ordinary runs in every mode. Nothing else has changed.
-3. **New v3 boards:** `V3-BRING-UP.md`, once per board.
-4. **gate-g2-b3 bench test:** `GATE-V3-TEST.md`, starting with section 6b, which covers these fixes.
+4. **New v3 boards:** `V3-BRING-UP.md`, once per board.
+5. **gate-g2-b4 bench test:** `GATE-V3-TEST.md`, starting with section 6b.
 
 ## What I need you to decide
-Questions 1 to 3 in `QUESTIONS.md` come first: a small field build to fix a3's timing, when the app
-fixes join your branch, and how to run the ball drop. The rest can wait.
+Questions 1 and 3 in `QUESTIONS.md`: when a4 goes on field gates, and how to judge the ball drop. Question 10 is
+new. The rest can wait.
 
 ## Not done
-- No real-hardware check of anything, including the battery calibration and buzzer.
+- No real-hardware check of anything, including the sensor's real speed (never measured on any gate), battery
+  calibration and buzzer.
 - The app screens were not looked at on a phone or simulator after these changes.
-- A few bugs were found and left alone because they need a decision or a larger change. They are at
-  the end of `BUG-AUDIT.md`.
-- The mix of one a3 gate with one g2 gate was read, not simulated.
+- I could not test the phone's Bluetooth library itself. The connect fixes are tested against a stand-in.
+- Known and left alone, because each needs a decision or a bigger change: the list at the end of `BUG-AUDIT.md`.
 - `verify-firmware` needs a C++ compiler on your PC (`pip install ziglang`). Without one it says NOT RUN.
-- These documents are only on `fix/gate-v3-audit`.
+- These documents are only on `fix/gate-v3-audit`, except `GATE-G1-A4.md`, which is only on `fix/gate-g1-a4`.

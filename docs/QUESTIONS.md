@@ -1,21 +1,18 @@
 # Decisions for Louis
 
-My pick is first in each. Questions 1 to 3 affect what you are about to test.
+My pick is first in each. Questions 1 and 3 come first; question 2 is answered.
 
-**1. a3 can time some Timer runs 10–30 ms wrong (bugs F1 and F2). What should field gates get?**
-This is from the simulator, not a real gate.
-- **A. A small new field build, `gate-g1-a4`:** only the clock, display, B1 and lost-command fixes. Least new code to trust. One USB flash per gate.
-- B. Wait and move field gates to g2 after its bench test. One flash instead of two, but they stay as they are until then.
-- C. Leave a3 alone.
+**1. `gate-g1-a4` is built. When does it go on field gates?**
+- **A. After the ball-drop sheet (`BALL-DROP.md`) shows it helps:** then one field pair for a few sessions, then the rest.
+- B. Straight onto one field pair, and do the ball drop later.
+- C. Only as a bench comparison. Field gates stay on a3 until they move to g2.
 
-**2. When do the app fixes join `feature/detect-distance`?**
-- **A. After you say 1–13 pass:** merge detect-distance into stage3, then the fix branch, then recheck the fixes. What you are testing stays put.
-- B. Test the fix branch now instead. It contains everything in detect-distance, so you would test once.
+**2. Answered: the app fixes wait until you say 1–13 pass.** Then: merge detect-distance into stage3, merge
+`fix/detect-distance-audit`, and do the app checks in `SUMMARY.md`.
 
-**3. The ball-drop check may fail on a3 because of question 1, not because of the slider.**
-The simulator puts roughly 1 a3 Timer split in 5 more than 5 ms out, with or without the slider.
-- **A. Run the 20 drops on the build before the slider too, and compare.** The same scatter on both is a pass for the slider.
-- B. Unplug the displays and restart the gates first. A gate with no display never redraws, so the scatter should go. This also tests whether F1 and F2 are real.
+**3. The ball-drop step in your 1–13 may look bad on a3 because of its display, not the slider.** How should it be judged?
+- **A. Use columns A and B of `BALL-DROP.md`.** Late drops on both the old and slider builds, with middle values within 0.005 s, is a pass for the slider.
+- B. Keep the written rule (averages within 4–5 ms). A few late drops can move an average by that much, so a good slider could fail.
 
 **4. Start signal: an athlete leaves before "go".** Today it is ignored and the total looks fast.
 - **A. Call a false start:** stop, error beep, nothing saved.
@@ -30,7 +27,7 @@ The simulator puts roughly 1 a3 Timer split in 5 more than 5 ms out, with or wit
 - **A. Cancel it.** The gate gives the error beep.
 - B. Let it sound. The run is not recorded.
 
-**7. A crossing is stamped when the gate reads the sensor, on average 2 ms late, on both gates alike.**
+**7. A crossing is stamped when the gate reads the sensor, on average 3 ms late, on both gates alike.**
 - **A. Leave it.** It mostly cancels out in a split.
 - B. Correct for it. Slightly tighter, but it touches the timing path and needs the full ball-drop test again.
 
@@ -41,3 +38,7 @@ The simulator puts roughly 1 a3 Timer split in 5 more than 5 ms out, with or wit
 
 **9. Which design changes in `APP-STATES.md`?** My pick is the first three: weak signal, dead sensor, and
 not showing "blocked" while an athlete lines up.
+
+**10. If the gate that keeps time is swapped for another gate, the pair never syncs until both are restarted.** This is on every build.
+- **A. Leave it, and tell coaches to restart both gates after changing a pair.** The app shows "still syncing their clocks".
+- B. Let the pair choose a new time-keeper after 30 s of silence. It changes the clock rules, so it needs the full timing tests again.
