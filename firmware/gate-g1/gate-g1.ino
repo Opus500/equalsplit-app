@@ -120,7 +120,9 @@ volatile int32_t clkOffset = 0;
 volatile bool    timeSynced = true;
 bool     isMaster = true;
 uint8_t  lowestMac[6] = {0};
-uint32_t tsMinRtt = 0xFFFFFFFFUL;
+uint32_t tsMinRtt = 0xFFFFFFFFUL;          // round trip of the sample in use
+uint32_t tsCandRtt = 0xFFFFFFFFUL;         // a4: best sample of the current 10 s window
+int32_t  tsCandOff = 0;
 uint32_t tsSeq = 0;
 unsigned long lastTsPingMs = 0, lastTsResetMs = 0;
 
@@ -586,17 +588,21 @@ void v2ApplyPong(const uint8_t* f) {
   uint32_t t4 = (uint32_t)micros();
   uint32_t rtt = (uint32_t)(t4 - t1);
   if (rtt > 50000UL) return;
-  if (rtt < tsMinRtt) {
-    tsMinRtt = rtt;
-    uint32_t midpoint = t1 + rtt / 2;
-    clkOffset = (int32_t)(t2 - midpoint);
-    timeSynced = true;
-  }
+  int32_t off = (int32_t)(t2 - (t1 + rtt / 2));
+  if (rtt < tsCandRtt) { tsCandRtt = rtt; tsCandOff = off; }        // best of this window
+  if (!timeSynced || rtt < tsMinRtt) { tsMinRtt = rtt; clkOffset = off; timeSynced = true; }
 }
 // Follower pings the network; the master answers. Master never pings.
 void v2ServiceTimeSync(unsigned long nowMs) {
   if (isMaster) return;
-  if ((long)(nowMs - lastTsResetMs) >= 10000) { lastTsResetMs = nowMs; tsMinRtt = 0xFFFFFFFFUL; }
+  // a4: every 10 s move to the BEST sample of the window, to follow crystal drift. a3
+  // forgot the old one and took whatever came next — and a reply delayed by a display
+  // redraw then set the clock wrong by up to half that delay.
+  if ((long)(nowMs - lastTsResetMs) >= 10000) {
+    lastTsResetMs = nowMs;
+    if (tsCandRtt != 0xFFFFFFFFUL) { tsMinRtt = tsCandRtt; clkOffset = tsCandOff; }
+    tsCandRtt = 0xFFFFFFFFUL;
+  }
   if ((long)(nowMs - lastTsPingMs) < 1000) return;   // 1s cadence — eases radio load
   lastTsPingMs = nowMs;
   tsSeq++;
@@ -615,7 +621,7 @@ void updateElection() {
                 isMaster ? "MASTER" : "follower",
                 lowestMac[0], lowestMac[1], lowestMac[2], lowestMac[3], lowestMac[4], lowestMac[5]);
   if (isMaster) { clkOffset = 0; timeSynced = true; }
-  else { tsMinRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
+  else { tsMinRtt = tsCandRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
 }
 void noteMac(const uint8_t* mac) {
   if (memcmp(mac, lowestMac, 6) < 0) { memcpy(lowestMac, mac, 6); updateElection(); }
