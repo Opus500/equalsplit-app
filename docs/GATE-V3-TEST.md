@@ -1,14 +1,15 @@
 # Gate v3 (gate-g2): bench test checklist
 
-Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b1` (not to be confused with the field build `gate-g1-a3`). App: branch `feature/gate-v3`.
+Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b3` (not to be confused with the field build `gate-g1-a3`). Firmware and app: branch `fix/gate-v3-audit`.
+New v3 board? Do `V3-BRING-UP.md` first.
 None of this has run on hardware yet. Every line is something to observe, not something known.
 
-Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
+Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up tests in `V3-BRING-UP.md`.
 
 ## 0. Flashing and provisioning
 - [ ] Arduino IDE: Tools > Partition Scheme > **Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)**, and Tools > Erase All Flash Before Sketch Upload > **Disabled**. (The sketch will not compile on any other scheme.)
-- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b1 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
-- [ ] The boot line reads `[boot] EqualSplit gate-g2-b1 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
+- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b3 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
+- [ ] The boot line reads `[boot] EqualSplit gate-g2-b3 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
 - [ ] On each **v3** board: `HWREV 3` prints "saved — rebooting", and the boot line then shows `hw rev 3`. It survives a power cycle.
 - [ ] Restore defaults (from the Lab, or B1 held at boot) does **not** change `HWREV?`.
 - [ ] At boot: `[luna] power saving off confirmed` and `[luna] 250 Hz confirmed`. If either says NOT confirmed, note the unit.
@@ -63,6 +64,14 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`.
 - [ ] Optional: build with `-DEQ_CPU_80MHZ=1` and repeat both checks. Keep 80 MHz only if both are unchanged.
 - [ ] **Outdoor range at 250 Hz in direct sunlight.** Still open, because the Benewake manual couldn't be read from here. Check that the beam breaks reliably at your mounting distance in direct sun at 250 Hz. If it doesn't, compare against 100 Hz.
 
+## 6b. The b2 fixes (bug numbers from `BUG-AUDIT.md`)
+- [ ] F1/F2: ball-drop rig on the **Timer**, 40 drops, once with the display on the finish gate and once with it on the start gate. Pass: every split within 7 ms of the rig on b3. Do the same on a3 for comparison; a few should be 10–30 ms out.
+- [ ] F1: the running clock on the OLED still looks smooth, with no tearing you would notice.
+- [ ] F3: during a session, switch the gate that says `role=master` in `PEERS` off and on. Wait for "Both gates ready", then time a run. The result is sensible.
+- [ ] F4: arm with B1 and leave it for 10 minutes. It is still armed.
+- [ ] F8/F9: detection distance 2.5 m and `AUTO_OFF_MIN` 1. The gate stays awake while used, sleeps when left alone, and still says 2.5 m after B1 wakes it.
+- [ ] F11: unplug and replug the sensor during a rep. `LOOPSTAT` is back to about 250 frames a second within a few seconds.
+
 ## 7. Power
 - [ ] Current draw (meter on the cell): normal, power saving, and OLED off.
 - [ ] Auto-off never fires while a run is armed or running, even past the idle time.
@@ -90,4 +99,4 @@ The detection-distance slider and its outdoor tests are in `DETECTION-DISTANCE-T
 - [ ] Stand in the start gate's beam for 3 s on the Timer or Modes tab: "Something is in front of the start gate" appears under the gate header; step out and it clears. Same for the finish gate. It must never cancel or block a rep — arm and run through while it shows.
 - [ ] Same test with the gates in power saving (10 Hz).
 - [ ] An a3 gate in the pair: no live line for it, the slider still works, no warning for it.
-- [ ] Old app + gate-g2-b1: works as today (no preview is ever started).
+- [ ] Old app + gate-g2-b3: works as today (no preview is ever started).

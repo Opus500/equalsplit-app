@@ -685,6 +685,12 @@ later OTA, 128 KB SPIFFS). NVS and otadata are at the default table's offsets, s
 revision and every setting survive the switch unless the upload erases flash. The sketch refuses
 to compile unless Tools > Partition Scheme is also Minimal SPIFFS (it sets the size check).
 
+**gate-g2-b2 and b3: no new frames.** b2 changes behaviour behind the same messages: up to 12 phone
+commands are queued instead of one, the clock window moves to its best sample, a restarted master is
+adopted at once, and the display is sent in pieces so a redraw cannot delay a beam stamp. b3 adds
+serial bring-up tests (`V3-BRING-UP.md`) and a battery calibration in NVS `hw`/`bcal`, which
+RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
+
 **gate-g2-b1: live distance preview and the blocked flag.**
 - `caps2` bit5 `RANGE_PREVIEW`.
 - `PREVIEW` (`0x3B`, `target:u8, on:u8`, relayed): the gate sends `DIST` frames until 5 s after the
