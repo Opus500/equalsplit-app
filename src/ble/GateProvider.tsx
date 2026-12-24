@@ -121,6 +121,12 @@ export function GateProvider({ children }: { children: ReactNode }) {
   const intentionalRef = useRef(false); // user asked to disconnect — don't auto-reconnect
   /** Goes up on every connect, reconnect and disconnect: whichever is newest wins. */
   const linkSeq = useRef(0);
+  /** id of the gate the newest choice wants, or null */
+  const wantedId = useRef<string | null>(null);
+  /** Hang up a link that came up too late — unless the newest choice is that same gate. */
+  const letGo = useCallback((late: Device) => {
+    if (wantedId.current !== late.id) late.cancelConnection().catch(() => {});
+  }, []);
   const attemptReconnectRef = useRef<() => void>(() => {});
   const clockAnchorRef = useRef<ClockAnchor | null>(null);
   // When set, the next Status notification resolves a pending PING (clock sync).
@@ -275,14 +281,13 @@ export function GateProvider({ children }: { children: ReactNode }) {
       return;
     }
     const seq = ++linkSeq.current;
+    wantedId.current = d.id;
     setStatus('reconnecting');
     const res = await reconnectLoop<Device>({
       connect: () => connect(d),
       isCurrent: () => linkSeq.current === seq && !intentionalRef.current,
       attach: attachDevice,
-      release: (late) => {
-        late.cancelConnection().catch(() => {});
-      },
+      release: letGo,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     });
     if (res === 'gave-up') {
@@ -290,7 +295,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
       setFailure('no-answer');
       setStatus('idle');
     }
-  }, [attachDevice]);
+  }, [attachDevice, letGo]);
 
   useEffect(() => {
     attemptReconnectRef.current = () => {
@@ -304,12 +309,13 @@ export function GateProvider({ children }: { children: ReactNode }) {
       if (scanTimer.current) clearTimeout(scanTimer.current);
       intentionalRef.current = false;
       const seq = ++linkSeq.current;
+      wantedId.current = target.id;
       setFailure(null);
       setStatus('connecting');
       try {
         const d = await connect(target);
         if (linkSeq.current === seq) attachDevice(d);
-        else d.cancelConnection().catch(() => {}); // no longer the one asked for
+        else letGo(d); // no longer the newest choice
       } catch {
         if (linkSeq.current === seq) {
           setFailure('no-answer');
@@ -317,7 +323,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [attachDevice],
+    [attachDevice, letGo],
   );
 
   const scan = useCallback(async () => {
@@ -343,9 +349,14 @@ export function GateProvider({ children }: { children: ReactNode }) {
   // so a scan would find nothing (the "needs an app restart" wedge).
   const quickConnect = useCallback(async () => {
     if (!(await ensureAndroidPermissions())) return;
+    // Cancel, a second tap or another choice makes this scan stale: it may then neither
+    // connect nor report that it found nothing.
+    const seq = ++linkSeq.current;
+    const stale = () => linkSeq.current !== seq;
     setFailure(null);
     setStatus('scanning');
     const held = await heldGateConnections();
+    if (stale()) return;
     if (held.length) {
       connectTo(held[0]);
       return;
@@ -355,10 +366,11 @@ export function GateProvider({ children }: { children: ReactNode }) {
     // would then (correctly, per the membership filter) show only that set.
     // Prefer the last-connected gate for a short window before settling.
     const storedId = await getSetting('last_gate_id').catch(() => null);
+    if (stale()) return;
     let firstSeen: Device | null = null;
     let claimed = false;
     const claim = (d: Device) => {
-      if (claimed) return;
+      if (claimed || stale()) return;
       claimed = true;
       connectTo(d);
     };
@@ -379,12 +391,14 @@ export function GateProvider({ children }: { children: ReactNode }) {
         }
       },
       () => {
+        if (stale()) return;
         stopScan(); // make sure the native scanner is really released on error
         setStatus('idle');
       },
     );
+    if (scanTimer.current) clearTimeout(scanTimer.current);
     scanTimer.current = setTimeout(() => {
-      if (!claimed) {
+      if (!claimed && !stale()) {
         stopScan();
         setFailure('none-found');
         setStatus((s) => (s === 'scanning' ? 'idle' : s));
@@ -396,6 +410,9 @@ export function GateProvider({ children }: { children: ReactNode }) {
     intentionalRef.current = true; // stop any auto-reconnect loop
     setFailure(null);
     linkSeq.current += 1;
+    wantedId.current = null;
+    stopScan();
+    if (scanTimer.current) clearTimeout(scanTimer.current);
     const d = deviceRef.current;
     deviceRef.current = null;
     if (d) {

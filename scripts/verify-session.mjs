@@ -10,8 +10,8 @@ import { readFileSync } from 'node:fs';
 import './_ts-resolve.mjs';
 
 const { runBringUp } = await import('../src/ble/bringup.ts');
-const { SessionWatch, LOST_AFTER_MS } = await import('../src/ble/sessionWatch.ts');
-const { reconnectLoop } = await import('../src/ble/reconnect.ts');
+const { SessionWatch, LOST_AFTER_MS, OLD_CLOCK_MS } = await import('../src/ble/sessionWatch.ts');
+const { reconnectLoop, onePerGate } = await import('../src/ble/reconnect.ts');
 
 let failures = 0;
 const check = (label, got, want = true) => {
@@ -169,6 +169,53 @@ const beats = (watch, from, to, every, mac, tick = () => {}) => {
   s.begin({ 1: A, 2: B }, 0);
   s.verdict(1000);
   check('waking a phone that slept 5 min does not report a lost gate', s.verdict(301000).verdict, 'ok');
+  // the beats it slept through arrive together, then the next real ones
+  for (let i = 0; i < 12; i++) { s.heartbeat(A, 301000 + i * 3); s.heartbeat(B, 301001 + i * 3); }
+  s.heartbeat(B, 302800);
+  check('nor a restarted one, when a minute of heartbeats lands at once', s.verdict(303000).verdict, 'ok');
+}
+/** Finish gate silent from 5 s, back at 40 s as `back(s, t)` says. Every verdict, in order. */
+const goneAndBack = (back) => {
+  const s = new SessionWatch();
+  s.begin({ 1: A, 2: B }, 0);
+  const log = [];
+  for (let t = 0; t <= 60000; t += 500) {
+    if (t % 5000 === 0) { s.heartbeat(A, t); if (t <= 5000) s.heartbeat(B, t); }
+    if (t >= 40000) back(s, t, log.at(-1)?.v);
+    if (t % 2000 === 0) { const v = s.verdict(t).verdict; if (log.at(-1)?.v !== v) log.push({ v, t }); }
+  }
+  return { log, s };
+};
+{
+  const { log, s } = goneAndBack((w, t, v) => { if (t % 5000 === 0) w.heartbeat(B, t); if (v === 'probe') w.heardId(2, t); });
+  check('a gate back in range still has its id: asked once, then ok, never "restarted"', log.slice(-3).map((x) => x.v), ['lost', 'probe', 'ok']);
+  check('and it is no longer listed as lost', s.lostIds(), []);
+}
+{
+  const { log } = goneAndBack((w, t) => { if (t % 1000 === 0) w.heartbeat(B, t); });
+  check('a gate that comes back without its id is given it', log.map((x) => x.v).includes('restarted') && log.find((x) => x.v === 'restarted').t <= 43000);
+}
+{
+  const { log } = goneAndBack((w, t) => { if (t % 3000 === 0) w.heartbeat(B, t); });
+  check('even if most of its fast heartbeats are lost on the way', log.map((x) => x.v).includes('restarted') && log.find((x) => x.v === 'restarted').t <= 50000);
+}
+{
+  const s = new SessionWatch();
+  s.begin({ 1: A, 2: B }, 0);
+  for (let t = 0; t <= 30000; t += 1000) { if (t % 5000 === 0) s.heartbeat(A, t); s.verdict(t); }
+  s.begin({ 1: A, 2: B }, 30500);
+  check('giving one gate its id back does not hide that the other is still gone', [s.lostIds(), s.verdict(31000).verdict], [[2], 'lost']);
+  s.stop();
+  check('setting up again (Retry) forgets the lost gate, so its return is noticed', s.lostIds(), []);
+}
+{
+  const s = new SessionWatch();
+  s.begin({ 1: B, 2: A }, 0);
+  s.restarted([1], 5000);
+  check('the gate that does not keep time restarting leaves the clocks trusted', s.trustsClocks(5000));
+  s.restarted([2], 5000);
+  s.begin({ 1: B, 2: A }, 5000);
+  check('the one that does: "synced" is not believed for 10 s (a3 keeps the old clock)', [s.trustsClocks(5000 + OLD_CLOCK_MS - 1), s.trustsClocks(5000 + OLD_CLOCK_MS)], [false, true]);
 }
 
 console.log('\n6. reconnecting');
@@ -180,6 +227,19 @@ console.log('\n6. reconnecting');
   const r = await reconnectLoop({ ...base, connect: async () => { current = false; return 'old gate'; } });
   check('Cancel (or another set) during an attempt wins over its late success', [r, attached, released], ['superseded', null, 'old gate']);
   current = true;
+  // two attempts at one gate at the same time: a double tap, or Cancel then Connect
+  const gate = { id: 'g' };
+  let calls = 0, finish;
+  const dial = onePerGate(() => { calls += 1; return new Promise((res, rej) => (finish = { res, rej })); });
+  const both = [dial(gate), dial(gate)];
+  finish.res(gate);
+  check('two attempts at one gate make one connection', [(await Promise.all(both)).length, calls], [2, 1]);
+  const first = dial(gate).catch(() => 'cancelled');
+  const second = dial(gate);
+  finish.rej(new Error('cancelled'));
+  await first; await null; await null; await null;
+  finish.res(gate);
+  check('a cancelled attempt does not take the next one down with it', [await first, await second === gate, calls], ['cancelled', true, 3]);
   check('ten failures give up', await reconnectLoop({ ...base, connect: async () => { throw new Error('x'); } }), 'gave-up');
 }
 
@@ -192,6 +252,11 @@ console.log('\n6b. why there is no gate');
   check('quiet while busy, connected, at launch and after Disconnect', [note('scanning', 'PoweredOn', 'none-found'), note('connected', 'PoweredOn', 'no-answer'), note('idle', 'Unknown', null), note('idle', 'PoweredOn', null)], [null, null, null, null]);
   const gp = readFileSync(new URL('../src/ble/GateProvider.tsx', import.meta.url), 'utf8').replace(/\r/g, '');
   check('each way of ending without a gate sets a reason', [(gp.match(/setFailure\('no-answer'\)/g) ?? []).length, (gp.match(/setFailure\('none-found'\)/g) ?? []).length], [2, 1]);
+  check('a late link is hung up only if the newest choice is a different gate', /if \(wantedId\.current !== late\.id\) late\.cancelConnection/.test(gp) && (gp.match(/cancelConnection/g) ?? []).length === 2);
+  check('every new attempt says which gate it wants, and Disconnect wants none', [(gp.match(/wantedId\.current = (d|target)\.id/g) ?? []).length, (gp.match(/wantedId\.current = null/g) ?? []).length], [2, 1]);
+  const dis = gp.slice(gp.indexOf('const disconnect = ')).split('const readStatusNow')[0];
+  check('Disconnect also stops a scan and its "No gates found" timer', /stopScan\(\)/.test(dis) && /clearTimeout\(scanTimer\.current\)/.test(dis));
+  check('a scan that is no longer wanted neither connects nor reports', /if \(claimed \|\| stale\(\)\) return/.test(gp) && /if \(!claimed && !stale\(\)\)/.test(gp));
   check('a new attempt or Disconnect clears it', (gp.match(/setFailure\(null\)/g) ?? []).length, 3);
   check('and it is on screen', /<Text style=\{styles\.connectNote\}>\{gate\.connectNote\}/.test(readFileSync(new URL('../src/components/SetControl.tsx', import.meta.url), 'utf8')));
 }
@@ -203,9 +268,12 @@ console.log('\n7. the provider and screens use all this');
   const body = (name) => { const i = prov.indexOf(`const ${name} = useCallback(`); return prov.slice(i, prov.indexOf('\n  const ', i + 10)); };
   for (const n of ['arm', 'armDrill', 'armRepeat', 'armRestRep']) check(`${n} stands every other engine down first`, /standDown\(\);/.test(body(n)));
   const sd = body('standDown');
+  check('the note about a dropped rep ends when the next one starts', /setDroppedRep\(null\)/.test(sd));
   check('standDown covers all five engines', ['observerRef', 'engineRef', 'drillRef', 'restRef', 'repeatRef'].every((r) => sd.includes(`${r}.current.reset()`)));
   check('a running rep set is kept for review, not dropped', /setLastRepSet\(repeatRef\.current\.end\(/.test(sd));
   check('a dropped link ends the bring-up it belonged to', /connGen\.current \+= 1/.test(prov) && /alive: \(\) => connGen\.current === gen/.test(prov));
+  check('a pair with a gate gone quiet is not set up again from scratch', /phase === 'partial' && Object\.keys\(idToMacRef\.current\)\.length >= 2\) return/.test(prov));
+  check('"synced" goes through the restart rule for every engine', /timeSynced && watchRef\.current\.trustsClocks\(atMs\)/.test(prov) && !/setSynced\(f\.gateId, f\.caps/.test(prov) && /watchRef\.current\.restarted\(which/.test(prov));
   check('a clock that syncs late is asked about', /timeSynced,?\)?\s*\)\s*\{\s*job = requestStatus/.test(prov.replace(/\s+/g, ' ')) || /!statusesRef\.current\[id\]!\.timeSynced/.test(prov));
   for (const f of ['TimerScreen', 'DrillsScreen']) {
     const src = read(`screens/${f}.tsx`);

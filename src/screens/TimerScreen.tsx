@@ -148,7 +148,11 @@ export default function TimerScreen() {
     }
     if (!isPlausibleSplit(run.splitMs)) {
       setDbg(`split ${run.splitMs} ms — not a real run (not saved)`);
-      setNote('Both gates were crossed at almost the same moment, so that was not saved as a run.');
+      setNote(
+        run.splitMs < 0
+          ? 'The two gates were not in sync for that rep, so its time was not saved.'
+          : 'Both gates were crossed at almost the same moment, so that was not saved as a run.',
+      );
       return;
     }
     const who = currentAthleteRef.current;

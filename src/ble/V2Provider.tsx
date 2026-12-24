@@ -286,7 +286,6 @@ export function V2Provider({ children }: { children: ReactNode }) {
   /** the connGen whose bring-up is running, or null */
   const bringUpInFlight = useRef<number | null>(null);
   const watchRef = useRef(new SessionWatch());
-  const lostRef = useRef<Set<number>>(new Set());
   const broughtUpForConn = useRef(false);
 
   const pushLog = useCallback((msg: string) => {
@@ -313,7 +312,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         thresholdCm: s?.thresholdCm ?? 0,
         setNumber: s?.setNumber ?? hbSetRef.current[mac] ?? 0,
         rebootPending: s?.rebootPending ?? false,
-        lost: lostRef.current.has(id),
+        lost: watchRef.current.lostIds().includes(id),
       });
     }
     // Any discovered-but-unassigned gates (pre-bring-up / recovery). The set
@@ -489,25 +488,27 @@ export function V2Provider({ children }: { children: ReactNode }) {
           hbSetRef.current[f.mac] = f.setNumber; // g1-a2 heartbeats claim their set
           rebuildGates();
           break;
-        case 'status':
+        case 'status': {
+          const synced = f.caps.timeSynced && watchRef.current.trustsClocks(atMs);
           statusesRef.current[f.gateId] = {
             gateId: f.gateId,
             receivedAt: atMs,
             thresholdCm: f.thresholdCm,
             queueDepth: f.queueDepth,
             fwVer: f.fwVer,
-            timeSynced: f.caps.timeSynced,
+            timeSynced: synced,
             hasDisplay: f.caps.hasDisplay,
             hasButtons: f.caps.hasButtons,
             buzzerWired: f.caps.buzzerWired,
             setNumber: f.caps.setNumber,
             rebootPending: f.caps.rebootPending,
           };
-          engine.setSynced(f.gateId, f.caps.timeSynced);
-          drill.setSynced(f.gateId, f.caps.timeSynced);
-          observer.setSynced(f.gateId, f.caps.timeSynced);
+          engine.setSynced(f.gateId, synced);
+          drill.setSynced(f.gateId, synced);
+          observer.setSynced(f.gateId, synced);
           rebuildGates();
           break;
+        }
         case 'pingReply': {
           const w = pingWaiters.current.get(f.appMicros);
           if (w) {
@@ -588,7 +589,6 @@ export function V2Provider({ children }: { children: ReactNode }) {
       await delay(150);
       await sendFrame(buildAssignIds(entries));
       watchRef.current.begin(map, perfNow());
-      lostRef.current = new Set();
       rebuildGates();
     },
     [sendFrame, rebuildGates],
@@ -687,7 +687,6 @@ export function V2Provider({ children }: { children: ReactNode }) {
         broughtUpForConn.current = false;
         connGen.current += 1; // any bring-up still running is for a link that is gone
         watchRef.current.stop();
-        lostRef.current = new Set();
         const cut: DroppedRep['kind'] | null =
           engineRef.current.state !== 'idle' ? 'timer' : drillRef.current.state !== 'idle' ? 'drill' : null;
         if (cut) setDroppedRep({ kind: cut, at: Date.now() });
@@ -726,7 +725,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
     if (!active || !connected) return;
     if (phase !== 'partial' && phase !== 'error') return;
     if (bringUpInFlight.current === connGen.current) return;
-    if (lostRef.current.size) return; // the session watch below brings a lost gate back
+    // Ids are out, so this is a set-up pair with a gate gone quiet: the session watch
+    // below brings it back. Setting up again here would interrupt a rep.
+    if (phase === 'partial' && Object.keys(idToMacRef.current).length >= 2) return;
     if (liveMacs().length >= 2) {
       pushLog('second gate appeared — re-running bring-up');
       runBringUp();
@@ -739,8 +740,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
   // synced a moment later had every rep withheld for the rest of the session.
   useEffect(() => {
     if (!active || !connected || (phase !== 'ready' && phase !== 'partial')) return undefined;
-    const giveIdsBack = (why: string) => {
-      pushLog(why);
+    const giveIdsBack = (which: number[]) => {
+      pushLog(`gate ${which.join(', ')} restarted — giving it its id back`);
+      watchRef.current.restarted(which, perfNow());
       const map = { ...idToMacRef.current };
       for (const id of Object.keys(map).map(Number)) {
         // Unsynced until it says otherwise: its clock may have restarted from zero.
@@ -758,22 +760,25 @@ export function V2Provider({ children }: { children: ReactNode }) {
       if (busy || ids.length < 2 || bringUpInFlight.current === connGen.current) return;
       const { verdict, ids: which } = watchRef.current.verdict(perfNow());
       let job: Promise<void> | null = null;
-      if (lostRef.current.size && verdict !== 'lost') {
-        job = giveIdsBack('the missing gate is back — giving it its id').then(() => setPhase('ready'));
-      } else if (verdict === 'restarted') {
-        job = giveIdsBack(`gate ${which.join(', ')} restarted — giving it its id back`);
-      } else if (verdict === 'lost') {
-        if (!lostRef.current.size) {
-          pushLog(`gate ${which.join(', ')} has not been heard for 20 s`);
-          lostRef.current = new Set(which);
-          rebuildGates();
-          setPhase('partial');
-        }
+      if (verdict === 'restarted') {
+        job = giveIdsBack(which);
       } else if (
         verdict === 'probe' ||
         ids.some((id) => statusesRef.current[id] && !statusesRef.current[id]!.timeSynced)
       ) {
         job = requestStatus();
+      }
+      // A gate that was only out of range still has its id and its clock: say it is back
+      // and touch nothing, so a rep in progress is not withheld.
+      const lost = watchRef.current.lostIds();
+      if (lost.length && phase === 'ready') {
+        pushLog(`gate ${lost.join(', ')} has not been heard for 20 s`);
+        setPhase('partial');
+        rebuildGates();
+      } else if (!lost.length && phase === 'partial') {
+        pushLog('the missing gate is back');
+        setPhase('ready');
+        rebuildGates();
       }
       if (job) {
         busy = true;
@@ -796,6 +801,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   // nobody ran and moving the queue on an athlete.
   // A repeat set with laps in it is ENDED, not thrown away: it goes to review.
   const standDown = useCallback(() => {
+    setDroppedRep(null); // that was the last rep; its note must not return over this one
     observerRef.current.reset();
     engineRef.current.reset();
     setEngineState(engineRef.current.state);

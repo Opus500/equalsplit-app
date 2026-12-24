@@ -11,6 +11,7 @@ import {
 } from 'react-native-ble-plx';
 import { UUID, Op } from './constants';
 import { bytesToBase64, base64ToBytes } from './base64';
+import { onePerGate } from './reconnect';
 
 export const manager = new BleManager();
 
@@ -65,7 +66,9 @@ export async function heldGateConnections(): Promise<Device[]> {
   }
 }
 
-export async function connect(device: Device): Promise<Device> {
+export const connect = onePerGate<Device>(connectOnce);
+
+async function connectOnce(device: Device): Promise<Device> {
   // Adopt first: if the OS already holds this link (phantom from a timed-out
   // attempt, or a still-live link after a JS-side state loss), connecting again
   // would fail — just discover and use it.
