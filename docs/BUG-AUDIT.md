@@ -32,6 +32,7 @@ fixes, plus firmware). The firmware bugs marked a3 are **still in your field uni
 | F9 | Waking a gate with B1 wipes its settings | No | Yes | Fixed |
 | F10 | Sensor left at 10 readings a second during a rep | No | Yes | Fixed |
 | F11 | Sensor stuck at 100 readings a second after a power dip | Yes, simulated | Yes | Fixed |
+| F12 | Switching on a third gate on the same set throws the clock out | Yes, simulated | Yes | Fixed |
 
 ### F1. Crossings stamped late while the display redraws
 Drawing the running clock blocks the gate for at least 27 ms, ten times a second. A crossing in that
@@ -96,6 +97,15 @@ check for a sensor that restarted at its own default of 100 a second.
   second on b1 and about 250 within a few seconds on b4.
 - **Tests:** `ps-echo-lost`, `luna-reset`.
 
+### F12. Switching on a third gate on the same set throws the clock out
+For its first few seconds a gate believes it keeps time, and answers clock requests with its own clock.
+With a MAC address between those of the pair, a3 believed it: at 13 of 40 switch-on moments the pair's
+clocks were up to 30 s apart, for up to 10 s. A run timed then is obviously wrong or not saved.
+- **Reproduce:** with a pair in use on Set 1, switch on another Set 1 gate and time runs over the next
+  15 s. Try several times.
+- **Avoid on a3:** keep spare gates on another set number, or off.
+- **Tests:** `third-gate-1` to `-4`. a4 and b4 were never out by more than 0.5 ms in 40 tries.
+
 ## App
 All of these are in `feature/detect-distance` and `feature/gate-v3`, and affect a3 gates too.
 
@@ -114,13 +124,33 @@ All of these are in `feature/detect-distance` and `feature/gate-v3`, and affect 
 Only on gate-v3, also fixed: a pending start signal survived starting another mode; a start waiting
 on the sensors survived a dropped link; a lost gate kept showing its old battery level.
 
+## Faults in my own fixes
+I reviewed the fixes above as if someone else had written them. All of these were mine, and all are now
+fixed on the same branches, each with a test that fails without the fix.
+
+| # | Fault | What it would have done | Where |
+|---|---|---|---|
+| R1 | The F3 fix made F12 worse: it believed any gate that answered a clock request | With a third gate switched on, the clocks were wrong at 21 of 40 moments instead of a3's 13, though for 1 s rather than 10 s | g2-b2, b3 |
+| R2 | The app rejoined a restarted gate and believed "synced" at once | On a3 the other gate can use the old clock for about 4 s more (10 s at most). A run in that time could be **saved with a nonsense time.** The app now waits 10 s | App |
+| R3 | The F10 and F11 fixes repeated one sensor command until it was answered | If the sensor's reply was lost, it stayed at 100 readings a second | g2-b2, b3 |
+| R4 | Tapping Retry while a gate was off | Its return was never noticed | App |
+| R5 | A gate back in range was set up again from scratch | A rep in progress could be withheld as "not synced" | App |
+| R6 | Two attempts to connect to the same gate (double tap, or Cancel then Connect) | The first to finish hung up the other's link | App |
+| R7 | Cancel during a scan did not stop it | The app connected anyway | App |
+| R8 | Heartbeats arriving in one batch after the phone slept | Read as a restarted gate | App |
+| R9 | The "phone lost the gate" note | Came back on screen after a later good rep | App |
+| R10 | The queue for phone commands had no safeguard between the gate's two processors | In theory, a half-written command. Never seen | g2-b2, b3 |
+
+Looked at and left: extra status requests can still push out one display command on a3, which holds only
+one. The display may then not follow the app for that rep. Timing is not affected, and a4 fixes it.
+
 ## Old and new together
 
 | Pair | Result |
 |---|---|
 | Old app, new gate | Both sensors stay at 250 a second, because the gate cannot tell when an old app is timing (simulated) |
 | New app, a3 gate | Messages read correctly and no v3-only feature appears (app test) |
-| One a3 gate, one g2 gate | The g2 gate stays at 250 and they time together (simulated). The a3 gate keeps F1 to F5 |
+| One a3 gate, one g2 gate | The g2 gate stays at 250 and they time together (simulated). The a3 gate keeps its own faults |
 
 ## Checked and fine
 - With no display in use, a crossing is stamped 3 ms after the beam breaks on average and 5 ms at
@@ -137,6 +167,7 @@ Each needs a decision or a bigger change. See `QUESTIONS.md` and `APP-STATES.md`
 - "Go" still sounds if the phone disconnects during the wait.
 - A dead sensor is not reported in the app.
 - After the time-keeping gate restarts mid-set, later laps in that set can be ignored.
-- If the time-keeping gate is retired and never returns, the other waits for it until restarted.
+- If the time-keeping gate is retired and never returns, the other waits for it until restarted
+  (question 10).
 - At 10 readings a second a very quick break can be missed in the moment before a B1 start wakes the sensor.
 - Old v1 clock messages are still sent on connect. Harmless, and already deferred to 1.1.
