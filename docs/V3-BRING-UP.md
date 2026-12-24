@@ -1,6 +1,6 @@
 # v3 board bring-up test
 
-Do this once per new board, in order. Firmware: `gate-g2-b3` from `fix/gate-v3-audit`. The commands
+Do this once per new board, in order. Firmware: `gate-g2-b4` from `fix/gate-v3-audit`. The commands
 pass in the simulator but have not run on a real board. Pin numbers come from `gate-v3.kicad_pcb`.
 
 You need a multimeter, a 3.3 V USB serial adapter, a charged cell with its 5 V supply, a second
@@ -23,7 +23,7 @@ on pin 2 will not run the board properly.
 
 | Measure | Pass |
 |---|---|
-| Battery1 pin 2 to GND | 4.75–5.25 V |
+| Battery1 pin 2 to GND | 4.75–5.2 V (the sensor's maximum is 5.2) |
 | PROG1 pin 2 to GND | 3.20–3.40 V |
 | Battery1 pin 1 to GND | The same as the cell |
 | U2 after a minute | Warm at most, not hot |
@@ -37,7 +37,7 @@ Switch off, fit the sensor, display and buzzer, and switch on again.
    Before Sketch Upload **Disabled**.
 3. Hold **Boot**, tap **Reset**, release Boot, then upload. Tap Reset when it finishes.
 4. Serial Monitor: **115200**, line ending **Newline**. Without Newline no command gets an answer.
-5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b3 ...`
+5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b4 ...`
 6. Send `HWREV 3`. It restarts. Pass: `[boot] hw rev 3 (NVS)` and a three-part chirp.
 
 ## 4. Run the tests
@@ -87,7 +87,7 @@ Send `LUNA` and match the line.
 
 **`no data at all`** (bytes/s = 0)
 1. Is the board on its battery? From the serial adapter alone the sensor has no 5 V.
-2. Measure LUNA1 pin 1 to pin 4 **with the sensor plugged in**: 4.75–5.25 V. If it drops when the
+2. Measure LUNA1 pin 1 to pin 4 **with the sensor plugged in**: 4.75–5.2 V. If it drops when the
    sensor is plugged in, the 5 V supply is too weak.
 3. Check the cable is not reversed: sensor pin 1 to LUNA1 pin 1.
 4. Try a sensor and cable from a working gate. If that works, the first sensor or cable is bad.

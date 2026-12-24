@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b3 (b2 + bring-up tests)"
+#define FW_BUILD "gate-g2-b4 (b3 + review fixes)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -1052,6 +1052,7 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
 
 void v2HandleCommand() {
   while (v2CmdTail != v2CmdHead) {
+    __sync_synchronize();                            // read the slot after seeing the head
     v2ExecCommand(v2CmdBuf[v2CmdTail], v2CmdLen[v2CmdTail], true);
     v2CmdTail = (v2CmdTail + 1) % V2_CMD_SLOTS;      // freed only after it has run
   }
@@ -1125,7 +1126,12 @@ void v2ProcessInbound() {
       }
     } else if (peerVerdict(src, now) == 1) {
       if (f[0] == V2_GATE_INFO) notePeerInfo(src, f, len);   // g2: keyed by radio sender
-      v2HandleFrame(f, len);                   // same-set member: full processing
+      // A clock reply counts only from OUR time master. A spare gate that has just been
+      // switched on believes it is the master until it hears a lower MAC, and answers
+      // clock pings with its own, unrelated clock — which v2ApplyPong would then take
+      // for a master that restarted.
+      bool strangerPong = f[0] == V2_TIME_SYNC && len >= 2 && f[1] == TS_PONG && memcmp(src, lowestMac, 6) != 0;
+      if (!strangerPong) v2HandleFrame(f, len);   // same-set member: full processing
     }                                          // foreign/unknown sender: dropped
     v2RxTail = (v2RxTail + 1) % V2_RX_SLOTS;
   }
@@ -1627,8 +1633,11 @@ void lunaService(unsigned long nowMs) {
     }
     // Frames already prove 250 Hz and only the echo is missing: stop asking.
     if (!lunaWaking && ++lunaTries >= 5) { lunaTries = 0; return; }
-    // failed to LEAVE or to re-set 250 Hz: keep trying — timing accuracy wins.
-    lunaSend(what == LP_PS_OFF ? LUNA_PS_OFF : LUNA_RATE_250, what);
+    // failed to LEAVE or to re-set 250 Hz: keep trying — timing accuracy wins. Take the
+    // two commands in turn: repeating "power saving off" until it was answered meant that a
+    // sensor whose answer we cannot read never got the 250 Hz command at all.
+    if (what == LP_PS_OFF) lunaSend(LUNA_RATE_250, LP_RATE);
+    else lunaSend(LUNA_PS_OFF, LP_PS_OFF);
     return;
   }
   // 2. policy
@@ -2070,7 +2079,8 @@ class CommandCallbacks : public NimBLECharacteristicCallbacks {
     size_t n = v.size(); if (n > sizeof(v2CmdBuf[0])) n = sizeof(v2CmdBuf[0]);
     memcpy(v2CmdBuf[v2CmdHead], v.data(), n);
     v2CmdLen[v2CmdHead] = (uint8_t)n;
-    v2CmdHead = nh;                   // set last so loop() sees the buffer first
+    __sync_synchronize();             // the other core must see the slot before the head
+    v2CmdHead = nh;
   }
 };
 

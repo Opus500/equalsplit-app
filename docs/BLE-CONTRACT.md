@@ -691,6 +691,11 @@ adopted at once, and the display is sent in pieces so a redraw cannot delay a be
 serial bring-up tests (`V3-BRING-UP.md`) and a battery calibration in NVS `hw`/`bcal`, which
 RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 
+**gate-g2-b4 and gate-g1-a4: no new frames.** Both now take a `TIME_SYNC` reply only from the elected
+time master. A spare gate that has just started believes it is the master, and used to be able to answer.
+a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
+`fw_ver` 3.
+
 **gate-g2-b1: live distance preview and the blocked flag.**
 - `caps2` bit5 `RANGE_PREVIEW`.
 - `PREVIEW` (`0x3B`, `target:u8, on:u8`, relayed): the gate sends `DIST` frames until 5 s after the
