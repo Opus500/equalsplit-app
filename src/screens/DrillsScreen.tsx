@@ -214,6 +214,14 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     else deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
   }, [v2.drillState]);
 
+  // THE PHONE LOST THE GATE MID-REP. The engine resets, and the clock used to stop at
+  // its last live figure — a number that looks exactly like a result.
+  useEffect(() => {
+    if (v2.droppedRep?.kind !== 'drill') return;
+    setLiveMs(0);
+    setNote('The phone lost the gate during that rep, so it was not timed.');
+  }, [v2.droppedRep]);
+
   const connected = gate.status === 'connected';
   const idle = v2.drillState === 'idle';
   const running = v2.drillState === 'running';
@@ -404,6 +412,7 @@ function hintFor(
   if (!connected) return 'Not connected — tap Connect above.';
   if (phase === 'partial') return 'Only one gate found — power both gates of this set.';
   // The phase name is a state-machine term and leaked straight into a coach's hint.
+  if (phase === 'error') return 'Gate setup did not finish — tap Retry above.';
   if (phase !== 'ready') return 'Setting up gates…';
   if (state === 'armed') return 'Have the athlete step into the start gate, hold still, then go.';
   if (state === 'set') return 'Timer starts the instant they leave the start gate.';
@@ -427,7 +436,7 @@ function hintFor(
  * The counts survive where they carry information — "1 of 2 ready" says which of the
  * setup steps is still running — but the numbers are gates, not clocks.
  */
-function sessionLabel(phase: string, synced: number, total: number): string {
+function sessionLabel(phase: string, synced: number, total: number, lost?: string | null): string {
   // COUNT THE GATES BEFORE SAYING "BOTH". This said "Both gates ready" whenever
   // total was non-zero, so a session that came up with ONE gate claimed two — the
   // opposite of the miscount it was meant to prevent, and unfalsifiable from the
@@ -435,10 +444,12 @@ function sessionLabel(phase: string, synced: number, total: number): string {
   // usable, so it is fair to call ready; `total` is membership, and only that can
   // say how many there are.
   if (phase === 'ready') {
+    if (total >= 2 && synced < total) return 'Gates found — still syncing their clocks';
     if (total >= 2) return 'Both gates ready';
     if (total === 1) return 'One gate ready — the other has not joined';
     return 'Gates ready';
   }
+  if (phase === 'partial' && lost) return `The ${lost} gate has stopped answering — check its power and distance`;
   if (phase === 'partial') return 'Only one gate — the other has not joined yet';
   if (phase === 'error') return 'Gate setup did not finish';
   if (phase === 'idle') return 'Waiting for gates';
@@ -459,7 +470,7 @@ function SessionLine() {
     <View style={styles.sessionRow}>
       <View style={[styles.sdot, ready ? styles.sdotOn : styles.sdotBusy]} />
       <Text style={styles.sessionText}>
-        {sessionLabel(v2.phase, synced, total)}
+        {sessionLabel(v2.phase, synced, total, v2.gates.find((g) => g.lost)?.role)}
       </Text>
       {!ready ? (
         <Pressable onPress={v2.bringUp} hitSlop={8}>

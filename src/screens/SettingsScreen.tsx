@@ -86,7 +86,9 @@ export default function SettingsScreen({
     v2.engineState !== 'idle' ||
     v2.drillState !== 'idle' ||
     v2.repeatState !== 'idle' ||
-    v2.restState !== 'idle';
+    v2.restState !== 'idle' ||
+    v2.signalState !== 'idle' ||
+    v2.armPending;
   const [distStatus, setDistStatus] = useState<
     Record<number, { text: string; tone: 'ok' | 'busy' | 'bad' } | null>
   >({});

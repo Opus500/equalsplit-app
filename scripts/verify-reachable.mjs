@@ -986,7 +986,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('leaving power saving re-asserts 250 Hz', /done == LP_PS_OFF\) \{ lunaSend\(LUNA_RATE_250, LP_RATE\); \}/.test(fw));
   truthy('an app that never sent ARM keeps the sensor at full rate', /if \(bleConnected && !appArmSeen\) return false;/.test(fw));
   truthy('so does a partner that never reports (older firmware)',
-    /if \(!peerInfoMs\[i\] \|\| \(nowMs - peerInfoMs\[i\]\) >= PEER_INFO_FRESH_MS\) return false;/.test(fw));
+    /if \(!peerInfoMs\[i\] \|\| ageMs\(nowMs, peerInfoMs\[i\]\) >= PEER_INFO_FRESH_MS\) return false;/.test(fw));
   truthy('and anything timing anywhere in the set', /if \(timingActive\(nowMs\)\) return false;/.test(fw));
   truthy('rev 3 never drives GPIO25', /if \(hwRev >= 3\) \{[\s\S]{0,400}\} else \{\s*pinMode\(BUZZER_PIN, OUTPUT\);/.test(fw));
   check('GPIO34 is read only through the rev-3 battery path', (fw.match(/BATT_PIN_V3/g) || []).length <= 3, true);
@@ -1002,7 +1002,8 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('ARM is activity', /appArmRefreshMs = millis\(\);[\s\S]{0,120}markActivity\(\);/.test(fw));
   truthy('the OLED never dims or blanks while timing', /if \(timingActive\(nowMs\)\) lastActivityMs = nowMs;/.test(fw));
   truthy('auto-off never fires while timing',
-    /void autoOffService[\s\S]{0,200}if \(bleConnected \|\| saIsActive\(\) \|\| ssPending \|\| timingActive\(nowMs\)\)/.test(fw));
+    /void autoOffService[\s\S]{0,260}if \(bleConnected \|\| timingActive\(nowMs\)\) \{ lastActivityMs = nowMs; return; \}/.test(fw.replace(/\/\/.*$/gm, ''))
+    && /bool timingActive[\s\S]{0,120}if \(saIsActive\(\) \|\| ssPending\) return true;/.test(fw));
   truthy('auto-off defaults to never', /ExtParams xp = \{ 1, 60, 300, 0 \};/.test(fw));
   // Partitions: Minimal SPIFFS from the sketch folder, NVS where it always was.
   const parts = read(join(ROOT, 'firmware', 'gate-g2', 'partitions.csv'));
@@ -1051,7 +1052,7 @@ console.log('\n9. THE LIVE DISTANCE PREVIEW NEVER RUNS WHILE TIMING; THE BLOCKED
   truthy('a preview the app stops refreshing dies on the gate', /PREVIEW_TTL_MS = 5000;/.test(fw));
   truthy('at most 10 readings a second', /PREVIEW_PERIOD_MS = 100;/.test(fw));
   truthy('blocked is read from the detection state, so it works at 10 Hz',
-    /gateBlocked = v2LastBeam && beamBrokenSinceMs && \(nowMs - beamBrokenSinceMs\) >= BLOCKED_HOLD_MS;/.test(fw));
+    /gateBlocked = v2LastBeam && beamBrokenSinceMs && ageMs\(nowMs, beamBrokenSinceMs\) >= BLOCKED_HOLD_MS;/.test(fw));
   check('and the blocked flag touches no run', /gateBlocked[^;\n]*sa(Go|OnEvent)|if \(gateBlocked\)[^\n]*(saGo|return)/.test(fw), false);
 
   const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
