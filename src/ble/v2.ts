@@ -250,6 +250,15 @@ export type V2Run = {
   finishAtMs: number;
 };
 
+/** Nobody covers a gate-to-gate distance in under 0.1 s. A smaller (or negative) split
+ *  is two beams tripped together, or a gate whose clock restarted — shown as withheld,
+ *  never stored, because a false 0.05 s would sit in the history as a record forever
+ *  (docs/BLE-CONTRACT.md §12, "near-simultaneous edges"). */
+export const MIN_SPLIT_MS = 100;
+export function isPlausibleSplit(splitMs: number): boolean {
+  return Number.isFinite(splitMs) && splitMs >= MIN_SPLIT_MS;
+}
+
 export type V2EngineState = 'idle' | 'armed' | 'running';
 
 /**

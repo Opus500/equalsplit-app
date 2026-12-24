@@ -25,6 +25,7 @@ import { Evt } from './constants';
 import { sendV2Frame } from './bleClient';
 import {
   parseV2Frame,
+  isPlausibleSplit,
   V2RunEngine,
   StandaloneObserver,
   buildAssignIds,
@@ -62,13 +63,15 @@ import {
   emptyDiag,
 } from './repeats';
 import { GATE_ID_ALL } from './v2constants';
+import { runBringUp as bringUpSession } from './bringup';
+import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
 import type { LastResult } from './events';
 
 const perfNow = () =>
   typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
-const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const START_ID = 1;
 const FINISH_ID = 2;
@@ -93,6 +96,8 @@ export type GateView = {
   setNumber: number;
   /** g1+: a persisted set change awaits a power cycle. */
   rebootPending: boolean;
+  /** was part of the session and has gone silent (switched off, flat, out of range) */
+  lost: boolean;
 };
 
 export type Comparison = {
@@ -120,6 +125,9 @@ type StatusView = {
   rebootPending: boolean;
 };
 
+/** A rep that was armed or running when the phone lost its gate. */
+export type DroppedRep = { kind: 'timer' | 'drill'; at: number };
+
 export type V2ContextValue = {
   active: boolean;
   // Ref-counted activation: each consumer (Timer, Lab) retains on mount and
@@ -140,6 +148,9 @@ export type V2ContextValue = {
   ping: { rttMs: number; offsetMs: number } | null;
   log: string[];
   bringUp: () => Promise<void>;
+  /** Set when a disconnect ended a rep, so the screen can say so. The rep is gone
+   *  either way; without this it simply vanished. */
+  droppedRep: DroppedRep | null;
   arm: () => Promise<void>;
   armCompare: () => Promise<void>;
   resetEngine: () => void;
@@ -241,6 +252,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [repeatDiag, setRepeatDiag] = useState<RepeatDiag>(emptyDiag());
   const [restState, setRestState] = useState<RestRepState>('idle');
   const [lastRestRep, setLastRestRep] = useState<RestRep | null>(null);
+  const [droppedRep, setDroppedRep] = useState<DroppedRep | null>(null);
 
   // Live mirrors (refs) so the async bring-up reads current values, not stale.
   const discoveredRef = useRef<Record<string, number>>({}); // mac -> lastSeenMs
@@ -268,7 +280,13 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const recentKeys = useRef<Set<string>>(new Set());
   const recentKeyOrder = useRef<string[]>([]);
 
-  const bringUpInFlight = useRef(false);
+  /** Goes up when a connection ends. A bring-up belongs to ONE connection; when this
+   *  moves on, whatever that bring-up is still waiting for no longer matters. */
+  const connGen = useRef(0);
+  /** the connGen whose bring-up is running, or null */
+  const bringUpInFlight = useRef<number | null>(null);
+  const watchRef = useRef(new SessionWatch());
+  const lostRef = useRef<Set<number>>(new Set());
   const broughtUpForConn = useRef(false);
 
   const pushLog = useCallback((msg: string) => {
@@ -295,6 +313,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         thresholdCm: s?.thresholdCm ?? 0,
         setNumber: s?.setNumber ?? hbSetRef.current[mac] ?? 0,
         rebootPending: s?.rebootPending ?? false,
+        lost: lostRef.current.has(id),
       });
     }
     // Any discovered-but-unassigned gates (pre-bring-up / recovery). The set
@@ -304,6 +323,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
       out.push({
         id: null, mac, role: null, hasDisplay: false, timeSynced: false,
         thresholdCm: 0, setNumber: hbSetRef.current[mac] ?? 0, rebootPending: false,
+        lost: false,
       });
     }
     out.sort((a, b) => (a.id ?? 99) - (b.id ?? 99));
@@ -412,6 +432,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
         pushLog(`standalone run withheld (gates not synced)`);
         return;
       }
+      if (!isPlausibleSplit(run.splitMs)) {
+        pushLog(`standalone ${run.splitMs}ms is not a real run — not saved`);
+        return;
+      }
       // Saved centrally (not per-screen): a B1 run can happen on any tab. Mode 1,
       // no tags; rawJson marks the source so it's distinguishable in History.
       //
@@ -456,8 +480,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
           if (old) recentKeys.current.delete(old);
         }
       }
+      if ('gateId' in f && f.gateId) watchRef.current.heardId(f.gateId, atMs);
       switch (f.kind) {
         case 'heartbeat':
+          watchRef.current.heartbeat(f.mac, atMs);
           if (discoveredRef.current[f.mac] === undefined) pushLog(`discovered ${f.mac}`);
           discoveredRef.current[f.mac] = atMs;
           hbSetRef.current[f.mac] = f.setNumber; // g1-a2 heartbeats claim their set
@@ -516,7 +542,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
             logStandaloneRef.current &&
             engine.state === 'idle' &&
             drill.state === 'idle' &&
-            repeat.state === 'idle'
+            repeat.state === 'idle' &&
+            rest.state === 'idle'
           ) {
             observer.arm();
             if (saTimerRef.current) clearTimeout(saTimerRef.current);
@@ -560,6 +587,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
       await sendFrame(buildAssignIds(entries));
       await delay(150);
       await sendFrame(buildAssignIds(entries));
+      watchRef.current.begin(map, perfNow());
+      lostRef.current = new Set();
       rebuildGates();
     },
     [sendFrame, rebuildGates],
@@ -616,100 +645,37 @@ export function V2Provider({ children }: { children: ReactNode }) {
   }, []);
 
   // ---- automatic bring-up ----------------------------------------------
+  // The steps live in ./bringup, where they run against fake gates in a test.
   const runBringUp = useCallback(async () => {
-    if (bringUpInFlight.current) return;
+    const gen = connGen.current;
+    if (bringUpInFlight.current === gen) return; // this connection's is running
     if (!gateRef.current.device) return;
-    bringUpInFlight.current = true;
+    bringUpInFlight.current = gen;
     try {
-      // 1) discovery — LIVE gates only
-      setPhase('discovering');
-      statusesRef.current = {};
       idToMacRef.current = {};
-      const haveTwo = await waitFor(() => liveMacs().length >= 2, 6000);
-      const macs = liveMacs().sort();
-      if (!haveTwo || macs.length < 2) {
-        // Not an error: single-gate recovery / second gate not powered yet.
-        // Pull whatever status we can for the recovery UI; the discovery
-        // effect re-runs bring-up automatically when another gate appears.
-        pushLog(`bring-up: ${macs.length} gate(s) live — partial (recovery available)`);
-        await requestStatus();
-        setPhase('partial');
-        return;
-      }
-      if (macs.length > 2) {
-        pushLog(`${macs.length} gates live on this set — timing uses ${macs[0]} & ${macs[1]}`);
-      }
-
-      // 2) provisional assign (distinct ids so caps become correlatable)
-      setPhase('assigning');
-      await assign({ [START_ID]: macs[0], [FINISH_ID]: macs[1] });
-
-      // 3) learn caps
-      setPhase('syncing');
-      await requestStatus();
-      const gotStatus = await waitFor(
-        () => statusesRef.current[START_ID] != null && statusesRef.current[FINISH_ID] != null,
-        4000,
-      );
-      if (!gotStatus) {
-        pushLog('bring-up: no STATUS_REPLY from both gates');
-        setPhase('error');
-        return;
-      }
-
-      // 4) role decision: has_display gate -> start (id 1), unless swapped.
-      const displayIsFinish = statusesRef.current[FINISH_ID]?.hasDisplay === true;
-      const displayIsStart = statusesRef.current[START_ID]?.hasDisplay === true;
-      // desired: has_display gate at START, unless the user swapped roles.
-      let startMac = idToMacRef.current[START_ID];
-      let finishMac = idToMacRef.current[FINISH_ID];
-      if (displayIsFinish && !displayIsStart) {
-        [startMac, finishMac] = [finishMac, startMac]; // put the display gate at start
-      }
-      if (swapRef.current) [startMac, finishMac] = [finishMac, startMac];
-      if (startMac !== idToMacRef.current[START_ID]) {
-        statusesRef.current = {};
-        await assign({ [START_ID]: startMac, [FINISH_ID]: finishMac });
-        await requestStatus();
-        await waitFor(
-          () => statusesRef.current[START_ID] != null && statusesRef.current[FINISH_ID] != null,
-          4000,
-        );
-      }
-
-      // 5) fresh event queue for the session
-      await sendFrame(buildClearQueue(GATE_ID_ALL));
-
-      // 6) wait for both gates time_synced (follower converges over a few s).
-      const synced = await waitFor(() => {
-        const a = statusesRef.current[START_ID];
-        const b = statusesRef.current[FINISH_ID];
-        return !!a?.timeSynced && !!b?.timeSynced;
-      }, 12000, 500);
-      // keep refreshing status while waiting
-      if (!synced) {
-        for (let i = 0; i < 6 && !synced; i++) {
-          await requestStatus();
-          await delay(800);
-        }
-      }
-      if (!statusesRef.current[START_ID]?.timeSynced || !statusesRef.current[FINISH_ID]?.timeSynced) {
-        pushLog('bring-up: gates not both time_synced yet — splits withheld until they are');
-      }
-
-      // 7) display offset
-      await pingSync();
-
-      setPhase('ready');
-      pushLog(`ready — start=${idToMacRef.current[START_ID]} finish=${idToMacRef.current[FINISH_ID]}`);
-    } catch (e) {
-      pushLog(`bring-up failed: ${String(e)}`);
-      setPhase('error');
+      watchRef.current.stop();
+      await bringUpSession({
+        alive: () => connGen.current === gen && gateRef.current.device != null,
+        liveMacs,
+        status: (id) => statusesRef.current[id],
+        clearStatuses: () => {
+          statusesRef.current = {};
+        },
+        assign,
+        requestStatus,
+        clearQueue: () => sendFrame(buildClearQueue(GATE_ID_ALL)),
+        pingSync,
+        setPhase,
+        log: pushLog,
+        swapRoles: () => swapRef.current,
+        now: perfNow,
+        delay,
+      });
     } finally {
-      bringUpInFlight.current = false;
-      rebuildGates();
+      if (bringUpInFlight.current === gen) bringUpInFlight.current = null;
+      if (connGen.current === gen) rebuildGates();
     }
-  }, [assign, requestStatus, sendFrame, pingSync, waitFor, pushLog, rebuildGates, liveMacs]);
+  }, [assign, requestStatus, sendFrame, pingSync, pushLog, rebuildGates, liveMacs]);
 
   // Auto bring-up once per connection while active; FULL reset on disconnect —
   // every latch cleared (discovery, sets, statuses, ids, clock anchor, engine),
@@ -719,6 +685,12 @@ export function V2Provider({ children }: { children: ReactNode }) {
     if (!active || !connected) {
       if (!connected) {
         broughtUpForConn.current = false;
+        connGen.current += 1; // any bring-up still running is for a link that is gone
+        watchRef.current.stop();
+        lostRef.current = new Set();
+        const cut: DroppedRep['kind'] | null =
+          engineRef.current.state !== 'idle' ? 'timer' : drillRef.current.state !== 'idle' ? 'drill' : null;
+        if (cut) setDroppedRep({ kind: cut, at: Date.now() });
         discoveredRef.current = {};
         hbSetRef.current = {};
         statusesRef.current = {};
@@ -753,17 +725,96 @@ export function V2Provider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!active || !connected) return;
     if (phase !== 'partial' && phase !== 'error') return;
-    if (bringUpInFlight.current) return;
+    if (bringUpInFlight.current === connGen.current) return;
+    if (lostRef.current.size) return; // the session watch below brings a lost gate back
     if (liveMacs().length >= 2) {
       pushLog('second gate appeared — re-running bring-up');
       runBringUp();
     }
   }, [gates, phase, active, connected, runBringUp, liveMacs, pushLog]);
 
+  // SESSION WATCH (./sessionWatch). The phone holds a link to one gate; this notices
+  // when the OTHER one goes silent or restarts. It also keeps asking for status while
+  // a clock is not synced: that flag only ever arrived during bring-up, so a gate that
+  // synced a moment later had every rep withheld for the rest of the session.
+  useEffect(() => {
+    if (!active || !connected || (phase !== 'ready' && phase !== 'partial')) return undefined;
+    const giveIdsBack = (why: string) => {
+      pushLog(why);
+      const map = { ...idToMacRef.current };
+      for (const id of Object.keys(map).map(Number)) {
+        // Unsynced until it says otherwise: its clock may have restarted from zero.
+        const st = statusesRef.current[id];
+        if (st) statusesRef.current[id] = { ...st, timeSynced: false };
+        engineRef.current.setSynced(id, false);
+        drillRef.current.setSynced(id, false);
+        observerRef.current.setSynced(id, false);
+      }
+      return assign(map).then(requestStatus);
+    };
+    let busy = false;
+    const t = setInterval(() => {
+      const ids = Object.keys(idToMacRef.current).map(Number);
+      if (busy || ids.length < 2 || bringUpInFlight.current === connGen.current) return;
+      const { verdict, ids: which } = watchRef.current.verdict(perfNow());
+      let job: Promise<void> | null = null;
+      if (lostRef.current.size && verdict !== 'lost') {
+        job = giveIdsBack('the missing gate is back — giving it its id').then(() => setPhase('ready'));
+      } else if (verdict === 'restarted') {
+        job = giveIdsBack(`gate ${which.join(', ')} restarted — giving it its id back`);
+      } else if (verdict === 'lost') {
+        if (!lostRef.current.size) {
+          pushLog(`gate ${which.join(', ')} has not been heard for 20 s`);
+          lostRef.current = new Set(which);
+          rebuildGates();
+          setPhase('partial');
+        }
+      } else if (
+        verdict === 'probe' ||
+        ids.some((id) => statusesRef.current[id] && !statusesRef.current[id]!.timeSynced)
+      ) {
+        job = requestStatus();
+      }
+      if (job) {
+        busy = true;
+        job.catch(() => {}).finally(() => {
+          busy = false;
+        });
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [active, connected, phase, assign, requestStatus, pushLog, rebuildGates]);
+
   const bringUp = useCallback(async () => {
     broughtUpForConn.current = true; // we are driving it explicitly
     await runBringUp();
   }, [runBringUp]);
+
+  // AT MOST ONE ENGINE OWNS THE GATES. Every arm calls this first. The Timer and the
+  // drills used to leave Modes' two repeat engines alone, so a rest rep armed and
+  // forgotten there was closed by the next Timer runner's crossing — saving a run
+  // nobody ran and moving the queue on an athlete.
+  // A repeat set with laps in it is ENDED, not thrown away: it goes to review.
+  const standDown = useCallback(() => {
+    observerRef.current.reset();
+    engineRef.current.reset();
+    setEngineState(engineRef.current.state);
+    setRunning(null);
+    drillRef.current.reset();
+    setDrillState(drillRef.current.state);
+    setDrillRunning(null);
+    setDrillProgress(null);
+    restRef.current.reset();
+    setRestState(restRef.current.state);
+    if (repeatRef.current.state !== 'idle') {
+      const laps = repeatRef.current.intervals.length;
+      if (laps) setLastRepSet(repeatRef.current.end(perfNow()));
+      else repeatRef.current.reset();
+      setRepeatState(repeatRef.current.state);
+      setRepeatIntervals([]);
+      pushLog(`rep set ended by another start (${laps} lap(s) kept for review)`);
+    }
+  }, [pushLog]);
 
   // v2-only arm (Timer). No gate command needed — v2 gates emit edges always;
   // arming is purely the app-side engine waiting for the start-gate break.
@@ -772,11 +823,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     setRunning(null);
     // At most ONE app engine armed at a time: a Mode-1 arm cancels any lingering
     // drill arm (and the standalone watch), so a forgotten arm can't later fire.
-    observerRef.current.reset();
-    drillRef.current.reset();
-    setDrillState('idle');
-    setDrillRunning(null);
-    setDrillProgress(null);
+    standDown();
     engineRef.current.arm();
     setEngineState(engineRef.current.state);
     // Display-only mirror hints (RUN_HINT 0x37), clear-then-arm IN ORDER: the
@@ -787,18 +834,14 @@ export function V2Provider({ children }: { children: ReactNode }) {
       .then(() => sendFrame(buildRunHint(GATE_ID_ALL, true)))
       .catch(() => {});
     pushLog('armed (v2, Mode 1)');
-  }, [pushLog, sendFrame]);
+  }, [pushLog, sendFrame, standDown]);
 
   // Lab/acceptance arm: also arm v1 (arm1) so the gate produces its result to
   // pair against, and enable the LastResult comparison for this run.
   const armCompare = useCallback(async () => {
     expectV1Ref.current = true;
     setRunning(null);
-    observerRef.current.reset();
-    drillRef.current.reset();
-    setDrillState('idle');
-    setDrillRunning(null);
-    setDrillProgress(null);
+    standDown();
     engineRef.current.arm();
     setEngineState(engineRef.current.state);
     sendFrame(buildRunHint(GATE_ID_ALL, false)) // clear-then-arm, same as arm()
@@ -810,7 +853,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     } catch (e) {
       pushLog(`arm failed: ${String(e)}`);
     }
-  }, [pushLog, sendFrame]);
+  }, [pushLog, sendFrame, standDown]);
 
   const resetEngine = useCallback(() => {
     engineRef.current.reset();
@@ -832,10 +875,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const armDrill = useCallback(
     (config: DrillConfig) => {
       // Supersede the standalone watch AND any Mode-1 arm (mutual exclusion).
-      observerRef.current.reset();
-      engineRef.current.reset();
-      setEngineState(engineRef.current.state);
-      setRunning(null);
+      standDown();
       drillRef.current.setConfig(config);
       drillRef.current.arm();
       setDrillState(drillRef.current.state);
@@ -843,7 +883,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
       setDrillProgress(null);
       pushLog(`drill armed: ${config.label} (lockout ${config.lockoutMs}ms)`);
     },
-    [pushLog],
+    [pushLog, standDown],
   );
 
   const cancelDrill = useCallback(() => {
@@ -857,12 +897,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const armRepeat = useCallback(
     (config: RepeatConfig, targetLaps: number | null = null) => {
       // Same mutual exclusion the drills use: one timing engine owns the gates.
-      observerRef.current.reset();
-      engineRef.current.reset();
-      setEngineState(engineRef.current.state);
-      setRunning(null);
-      drillRef.current.reset();
-      setDrillState(drillRef.current.state);
+      standDown();
       setLastRepSet(null);
       repeatRef.current.reset();
       repeatRef.current.setConfig(config);
@@ -877,21 +912,14 @@ export function V2Provider({ children }: { children: ReactNode }) {
           `${targetLaps ? `, target ${targetLaps}` : ''})`,
       );
     },
-    [pushLog],
+    [pushLog, standDown],
   );
 
   // --- repeats with rest: one tap, one crossing, one run --------------------
   const armRestRep = useCallback(
     (config: RepeatConfig) => {
       // Same mutual exclusion as every other engine: one owns the gates.
-      observerRef.current.reset();
-      engineRef.current.reset();
-      setEngineState(engineRef.current.state);
-      setRunning(null);
-      drillRef.current.reset();
-      setDrillState(drillRef.current.state);
-      repeatRef.current.reset();
-      setRepeatState(repeatRef.current.state);
+      standDown();
       setLastRestRep(null);
       restRef.current.setConfig(config);
       // perfNow, NOT Date.now: this must be the clock the BLE layer stamps frames
@@ -901,7 +929,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
       setRepeatDiag({ ...restRef.current.diag });
       pushLog(`rep armed: ${config.title} on gate ${config.gateId} (hand start)`);
     },
-    [pushLog],
+    [pushLog, standDown],
   );
 
   const cancelRestRep = useCallback(() => {
@@ -1044,6 +1072,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     ping,
     log,
     bringUp,
+    droppedRep,
     arm,
     armCompare,
     resetEngine,

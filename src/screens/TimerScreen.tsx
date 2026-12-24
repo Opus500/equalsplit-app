@@ -25,7 +25,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
-import type { V2Run } from '../ble/v2';
+import { isPlausibleSplit, type V2Run } from '../ble/v2';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
@@ -146,6 +146,11 @@ export default function TimerScreen() {
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
       return;
     }
+    if (!isPlausibleSplit(run.splitMs)) {
+      setDbg(`split ${run.splitMs} ms — not a real run (not saved)`);
+      setNote('Both gates were crossed at almost the same moment, so that was not saved as a run.');
+      return;
+    }
     const who = currentAthleteRef.current;
     const dr = drillRef.current;
     setFinishedTags({ name: who?.display_name ?? '', drill: dr?.name ?? '' });
@@ -196,10 +201,18 @@ export default function TimerScreen() {
     else deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
   }, [v2.engineState]);
 
+  // THE PHONE LOST THE GATE MID-REP. The engine resets, and the clock used to stop at
+  // its last live figure — a number that looks exactly like a result.
+  useEffect(() => {
+    if (v2.droppedRep?.kind !== 'timer') return;
+    setLiveMs(0);
+    setNote('The phone lost the gate during that rep, so it was not timed.');
+  }, [v2.droppedRep]);
+
   const connected = gate.status === 'connected';
   const armed = v2.engineState === 'armed';
   const isRunning = v2.engineState === 'running';
-  const showResult = !!v2.lastRun && v2.lastRun.synced && v2.engineState === 'idle' && !isRunning;
+  const showResult = !!v2.lastRun && v2.lastRun.synced && isPlausibleSplit(v2.lastRun.splitMs) && v2.engineState === 'idle' && !isRunning;
   const result = showResult ? v2.lastRun : null;
 
   const doArm = useCallback(() => {
@@ -334,6 +347,7 @@ function hintFor(
     return devMode
       ? 'Only one gate found — power the other gate (it joins automatically), or use Diagnostics → v2 Lab for recovery.'
       : 'Only one gate found — power the other gate; it joins automatically.';
+  if (phase === 'error') return 'Gate setup did not finish — tap Retry above.';
   if (phase !== 'ready') return 'Setting up gates…';
   if (engineState === 'armed') return 'Run through Gate 1 to start the clock.';
   if (engineState === 'running') return 'Running — cross the finish gate.';
@@ -353,7 +367,7 @@ function hintFor(
  * The counts survive where they carry information — "1 of 2 ready" says which of the
  * setup steps is still running — but the numbers are gates, not clocks.
  */
-function sessionLabel(phase: string, synced: number, total: number): string {
+function sessionLabel(phase: string, synced: number, total: number, lost?: string | null): string {
   // COUNT THE GATES BEFORE SAYING "BOTH". This said "Both gates ready" whenever
   // total was non-zero, so a session that came up with ONE gate claimed two — the
   // opposite of the miscount it was meant to prevent, and unfalsifiable from the
@@ -361,10 +375,12 @@ function sessionLabel(phase: string, synced: number, total: number): string {
   // usable, so it is fair to call ready; `total` is membership, and only that can
   // say how many there are.
   if (phase === 'ready') {
+    if (total >= 2 && synced < total) return 'Gates found — still syncing their clocks';
     if (total >= 2) return 'Both gates ready';
     if (total === 1) return 'One gate ready — the other has not joined';
     return 'Gates ready';
   }
+  if (phase === 'partial' && lost) return `The ${lost} gate has stopped answering — check its power and distance`;
   if (phase === 'partial') return 'Only one gate — the other has not joined yet';
   if (phase === 'error') return 'Gate setup did not finish';
   if (phase === 'idle') return 'Waiting for gates';
@@ -385,7 +401,7 @@ function SessionLine() {
     <View style={styles.sessionRow}>
       <View style={[styles.sdot, ready ? styles.sdotOn : styles.sdotBusy]} />
       <Text style={styles.sessionText}>
-        {sessionLabel(v2.phase, synced, total)}
+        {sessionLabel(v2.phase, synced, total, v2.gates.find((g) => g.lost)?.role)}
         {/* The RTT stays. This screen is only reachable with the raw-event engine
             switched on, which lives behind dev mode, and the round-trip time is the
             one number worth having when a gate is misbehaving at a meet. It is not

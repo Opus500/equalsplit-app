@@ -100,6 +100,11 @@ export default function RepeatsScreen({
 
   const live = isRest ? v2.restState !== 'idle' : v2.repeatState !== 'idle';
   const connected = gate.status === 'connected';
+  // The gate being timed has to have its ID, or its crossings are not recognised.
+  // Connected was the only test, so with one gate on, or during setup, Start set gave
+  // a set that never recorded a lap. A session whose OTHER gate has gone still works.
+  const canTime = connected && v2.gates.some((g) => g.id === config.gateId && g.role != null && !g.lost)
+    && (v2.ready || v2.phase === 'partial');
 
   // Refs so the rest-rep save effect reads whoever/whatever was current when the
   // crossing landed, without churning its dependencies.
@@ -413,12 +418,29 @@ export default function RepeatsScreen({
         </View>
       ) : null}
 
+      {live && !connected ? (
+        <Text style={[styles.note, styles.noteBad]}>
+          The phone has lost the gate. A crossing made before it reconnects is not recorded.
+        </Text>
+      ) : null}
+      {!live && !canTime ? (
+        <Text style={styles.lockHint}>
+          {!connected
+            ? 'Not connected — tap Connect above.'
+            : v2.phase === 'partial'
+              ? 'Only one gate found — power both gates of this set.'
+              : v2.phase === 'error'
+                ? 'Gate setup did not finish — turn both gates off and on, or reconnect.'
+                : 'Setting up gates…'}
+        </Text>
+      ) : null}
+
       <View style={styles.actions}>
         {!live ? (
           <Pressable
             onPress={doArm}
-            disabled={!connected}
-            style={({ pressed }) => [styles.btn, styles.btnGo, (!connected || pressed) && styles.dim]}
+            disabled={!canTime}
+            style={({ pressed }) => [styles.btn, styles.btnGo, (!canTime || pressed) && styles.dim]}
           >
             <Text style={styles.btnText}>{isRest ? 'Start rep' : 'Start set'}</Text>
           </Pressable>

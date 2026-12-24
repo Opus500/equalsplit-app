@@ -38,6 +38,7 @@ import {
   type ClockSyncResult,
   type PingSample,
 } from './clockSync';
+import { reconnectLoop } from './reconnect';
 
 const perfNow = () =>
   typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
@@ -113,7 +114,8 @@ export function GateProvider({ children }: { children: ReactNode }) {
   const scanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deviceRef = useRef<Device | null>(null);
   const intentionalRef = useRef(false); // user asked to disconnect — don't auto-reconnect
-  const reconnectingRef = useRef(false);
+  /** Goes up on every connect, reconnect and disconnect: whichever is newest wins. */
+  const linkSeq = useRef(0);
   const attemptReconnectRef = useRef<() => void>(() => {});
   const clockAnchorRef = useRef<ClockAnchor | null>(null);
   // When set, the next Status notification resolves a pending PING (clock sync).
@@ -260,28 +262,28 @@ export function GateProvider({ children }: { children: ReactNode }) {
 
   // Retry reconnecting to the last device with backoff until it succeeds or the
   // user cancels (disconnect). Each attempt fails fast via the connect timeout.
+  // The loop is in ./reconnect, where it can be tested.
   const attemptReconnect = useCallback(async () => {
     const d = deviceRef.current;
-    if (!d || intentionalRef.current || reconnectingRef.current) {
-      if (!d) setStatus('idle');
+    if (!d || intentionalRef.current) {
+      if (!d && !intentionalRef.current) setStatus((s) => (s === 'connecting' ? s : 'idle'));
       return;
     }
-    reconnectingRef.current = true;
+    const seq = ++linkSeq.current;
     setStatus('reconnecting');
-    for (let i = 0; i < 10; i++) {
-      if (intentionalRef.current) break;
-      try {
-        const rd = await connect(d);
-        reconnectingRef.current = false;
-        attachDevice(rd);
-        return;
-      } catch {
-        await new Promise((r) => setTimeout(r, Math.min(1000 + i * 500, 4000)));
-      }
+    const res = await reconnectLoop<Device>({
+      connect: () => connect(d),
+      isCurrent: () => linkSeq.current === seq && !intentionalRef.current,
+      attach: attachDevice,
+      release: (late) => {
+        late.cancelConnection().catch(() => {});
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    });
+    if (res === 'gave-up') {
+      deviceRef.current = null;
+      setStatus('idle');
     }
-    reconnectingRef.current = false;
-    if (!intentionalRef.current) deviceRef.current = null;
-    setStatus('idle');
   }, [attachDevice]);
 
   useEffect(() => {
@@ -295,13 +297,14 @@ export function GateProvider({ children }: { children: ReactNode }) {
       stopScan();
       if (scanTimer.current) clearTimeout(scanTimer.current);
       intentionalRef.current = false;
-      reconnectingRef.current = false;
+      const seq = ++linkSeq.current;
       setStatus('connecting');
       try {
         const d = await connect(target);
-        attachDevice(d);
+        if (linkSeq.current === seq) attachDevice(d);
+        else d.cancelConnection().catch(() => {}); // no longer the one asked for
       } catch {
-        setStatus('idle');
+        if (linkSeq.current === seq) setStatus('idle');
       }
     },
     [attachDevice],
@@ -379,7 +382,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(async () => {
     intentionalRef.current = true; // stop any auto-reconnect loop
-    reconnectingRef.current = false;
+    linkSeq.current += 1;
     const d = deviceRef.current;
     deviceRef.current = null;
     if (d) {
