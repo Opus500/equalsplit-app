@@ -52,6 +52,7 @@ struct LunaUart {
   size_t write(const uint8_t* c, size_t n) {
     GateSim& g = *cur; g.lunaWrites++;
     if (!g.lunaAlive || g.lunaDeaf) return n;
+    if (g.lunaMissPsOff && c[2] == 0x35 && !c[3]) { g.lunaMissPsOff = false; return n; }   // lost on the wire, once
     pump();
     bool echo = true;
     if (c[2] == 0x35) { bool on = c[3] != 0; if (on && g.lunaDropPsOnEcho) echo = false; if (!on && g.lunaDropPsOffEcho) { echo = false; if (g.lunaLow) g.lunaResetTo100 = true; } g.lunaLow = on; g.lunaNext = g.t + g.lunaPeriod(); }

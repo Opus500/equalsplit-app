@@ -85,6 +85,8 @@ static std::string say(Unit& u, const char* line, double wait = 0.05) {
 static bool has(const std::string& s, const char* w) { return s.find(w) != std::string::npos; }
 static void expect(const char* what, const std::string& out, const char* want) {
   check(what, has(out, want)); if (!has(out, want)) printf("    wanted \"%s\", got: %s\n", want, out.c_str()); }
+static bool shows(const Unit& u, const char* w) { for (auto& t : u.g.text) if (t == w) return true; return false; }
+static int bright(const Unit& u) { return !u.g.oledOn ? 0 : u.g.oledContrast; }   // 255 full, 8 dim, 0 off
 static Api a{A::setup, A::loop}, b{B::setup, B::loop}, c{C::setup, C::loop};
 static void pair(int rev = 2, double ppmA = 12, double ppmB = -9, double atB = 0.35 * S) { boot(UA, a, "A", 1, 0, ppmA, rev); boot(UB, b, "B", 2, atB, ppmB, rev); }
 // error of the two shared clocks against each other at one absolute instant, ms
@@ -96,7 +98,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -143,7 +145,7 @@ int main(int argc, char** argv) {
     pair(); runTo(12 * S);
     int dropped = 0; const int N = 4;
     for (int i = 0; i < N; i++) {
-      A::saState = A::SA_READY; runTo(UA.g.t + 1 * S); tapB1(UA);
+      A::saState = A::SA_READY; runTo(UA.g.t + 1 * S); tapB1(UA); runTo(UA.g.t + 0.4 * S);   // the sensors may be asleep: STARTING first
       double t0 = UA.g.t; bool was = A::saState == A::SA_ARMED; if (!was) { printf("  (did not arm: %d)\n", A::saState); }
       runTo(t0 + 25 * S, [&] { if (A::saState != A::SA_ARMED && !UA.dead && was) { was = false; dropped++; printf("  arm %d dropped by itself after %.1f s\n", i, (UA.g.t - t0) / S); } });
       A::saState = A::SA_READY; runTo(UA.g.t + 1 * S);
@@ -228,6 +230,99 @@ int main(int argc, char** argv) {
     printf("  %zu/%zu splits: mean error %+.2f ms, worst %.2f ms, %g of %zu off by more than 5 ms\n", g1.size(), g2.size(), sum / n, worst, late, n);
     check("both gates reported all 40 crossings", g1.size() == 40 && g2.size() == 40);
     check("no split is off by more than 6.5 ms (one sensor frame 4.0 + one display piece 2.0 + clock 0.5)", worst <= 6.5);
+#ifndef G1
+  } else if (s == "b1-start") {        // both sensors asleep, B1: STARTING until both are fast, only then armed
+    pair(3); runTo(40 * S); check("both sensors are asleep", UA.g.lunaLow && UB.g.lunaLow);
+    double off = UA.g.t; UA.g.dist = breaks({off + 0.03 * S}, 0.04 * S);            // someone crosses before it is ready
+    UA.g.tones.clear(); UA.g.pin[32] = 0; double tArm = 0, tStart = 0; bool early = false, shown = false, beepEarly = false;
+    runTo(off + 2 * S, [&] {
+      if (UA.g.t > off + 0.1 * S) UA.g.pin[32] = 1;
+      if (A::saState == A::SA_STARTING) { if (!tStart) tStart = UA.g.t; for (auto& t : UA.g.tones) if (t.second) beepEarly = true; }
+      if (A::saState == A::SA_STARTING && shows(UA, "STARTING")) shown = true;
+      if (A::saState == A::SA_ARMED || A::saState == A::SA_RUNNING || shows(UA, "ACTIVATED")) {
+        if (!tArm) tArm = UA.g.t;
+        if (UA.g.lunaLow || UB.g.lunaLow || A::lunaWaking || B::lunaWaking || A::lunaLow || B::lunaLow) early = true; }
+    });
+    printf("  B1 to armed: %.0f ms\n", (tArm - off) / 1000);
+    check("it goes through STARTING", tStart > 0); check("and says so on the display", shown);
+    check("it is never armed, or shown as armed, with either sensor slow", tArm > 0 && !early);
+    check("the armed beep waits too", !beepEarly);
+    check("a crossing before it was armed starts nothing", A::saState == A::SA_ARMED);
+    check("then the display says ACTIVATED", shows(UA, "ACTIVATED") && !shows(UA, "STARTING"));
+    // sensors already at full speed: no wait worth noticing
+    tapB1(UA); runTo(UA.g.t + 1 * S); check("B1 cancels", A::saState == A::SA_READY);
+    double t0 = UA.g.t; double t1 = 0; UA.g.pin[32] = 0; runTo(t0 + 0.5 * S, [&] { if (!t1 && A::saState == A::SA_ARMED) t1 = UA.g.t; }); UA.g.pin[32] = 1;
+    printf("  again, sensors awake: %.0f ms\n", (t1 - t0) / 1000); check("with both awake it arms within 100 ms", t1 && t1 - t0 < 100e3);
+    double go = UA.g.t + 1 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 2 * S}, 0.05 * S); runTo(go + 3 * S);
+    printf("  the run after it: %u ms\n", (unsigned)A::saSplitMs);
+    check("and the run is timed (2.000 s within 7 ms)", A::saState == A::SA_RESULT && abs((int)A::saSplitMs - 2000) <= 7);
+  } else if (s == "b1-slow" || s == "b1-partner-slow") {   // one sensor never gets back to full speed
+    bool mine = s == "b1-slow"; Unit& bad = mine ? UA : UB;
+    pair(3); runTo(40 * S); bad.g.lunaDeaf = true; bool armed = false;
+    auto watch = [&] { if (A::saState == A::SA_ARMED) armed = true; };
+    UA.g.pin[32] = 0; runTo(UA.g.t + 0.1 * S, watch); UA.g.pin[32] = 1; runTo(UA.g.t + 30 * S, watch);
+    check("30 s later it is still STARTING, and was never armed", !armed && A::saState == A::SA_STARTING);
+    check("the display names the slow one", shows(UA, mine ? "This sensor is slow" : "Other sensor is slow"));
+    UA.g.dist = breaks({UA.g.t + 0.5 * S}, 0.5 * S); UB.g.dist = breaks({UA.g.t + 2 * S}, 0.5 * S); runTo(UA.g.t + 4 * S, watch);
+    check("running through it times nothing", !armed && A::recentCount == 0);
+    bad.g.lunaDeaf = false; runTo(UA.g.t + 1 * S, watch); check("when the sensor recovers it arms by itself", A::saState == A::SA_ARMED);
+    bad.g.lunaDeaf = true; tapB1(UA); runTo(UA.g.t + 1 * S); check("B1 still cancels", A::saState == A::SA_READY);
+  } else if (s == "b1-race") {         // B1 at every half millisecond around the instant the partner's sensor goes to sleep
+    pair(); runTo(20 * S); int early = 0, armed = 0; const int N = 80; double D = 0;
+    auto idle = [&] { A::saState = A::SA_READY; runTo(UA.g.t + 0.6 * S); tapB1(UA, 0.05); runTo(UA.g.t + 0.7 * S); tapB1(UA, 0.05); return UA.g.t; };   // arm, cancel: the 10 s starts again
+    double t0 = idle(); runTo(t0 + 11 * S, [&] { if (!D && UB.g.lunaLow) D = UB.g.t - t0; });
+    for (int i = 0; i < N; i++) {
+      t0 = idle(); runTo(t0 + D - 20e3 + i * 500);
+      UA.g.pin[32] = 0; bool was = false, bad = false; double t1 = UA.g.t;
+      runTo(t1 + 0.6 * S, [&] { if (UA.g.t > t1 + 0.05 * S) UA.g.pin[32] = 1; if (A::saState == A::SA_ARMED) { was = true; if (UA.g.lunaLow || UB.g.lunaLow) bad = true; } });
+      armed += was; early += bad;
+    }
+    printf("  the partner sleeps %.0f ms after the last run; %d tries around that, armed in %d, armed with a sensor at 10 Hz in %d\n", D / 1000, N, armed, early);
+    check("never armed while a sensor was going to sleep", D > 0 && early == 0); check("and always armed in the end", armed == N);
+  } else if (s == "b1-sensor-dies") {  // armed, then the partner's sensor falls silent; and a dead one at power-up
+    pair(); runTo(12 * S); tapB1(UA); runTo(UA.g.t + 1 * S); check("armed", A::saState == A::SA_ARMED);
+    UB.g.lunaAlive = false; runTo(UA.g.t + 5 * S); check("a sensor that stops takes ACTIVATED away", A::saState == A::SA_STARTING);
+    UB.g.lunaAlive = true; UB.g.lunaNext = UB.g.t; runTo(UA.g.t + 4 * S); check("and it comes back with the sensor", A::saState == A::SA_ARMED);
+    UC.g.lunaAlive = false; boot(UC, c, "C", 3, UA.g.t, 0); runTo(UC.g.t + 3 * S);
+    check("a gate whose sensor never answered reports it is not ready", (C::gateInfoFlags() & GI_LUNA_WAKING) != 0);
+  } else if (s == "ready-flags") {     // what the app is told, which is what it waits for
+    pair(); connect(UA); runTo(8 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(40 * S);
+    check("both asleep", UA.g.lunaLow && UB.g.lunaLow);
+    int bad = 0, seen = 0; double tr[3] = {0, 0, 0}; UA.g.notes.clear(); write(UA, {0x38, 1}); double t0 = UA.g.t; size_t k = 0;
+    runTo(t0 + 2 * S, [&] { for (; k < UA.g.notes.size(); k++) { auto& d = UA.g.notes[k].d; if (d[0] != 0x22 || d.size() < 11) continue; seen++;
+      if (!(d[8] & (GI_LUNA_LOW | GI_LUNA_WAKING)) && (d[10] & GI2_TIMING)) { if ((d[2] == 1 ? UA : UB).g.lunaLow) bad++; if (!tr[d[2]]) tr[d[2]] = UA.g.t - t0; } } });
+    printf("  the app hears ready after %.0f ms (gate 1) and %.0f ms (gate 2)\n", tr[1] / 1000, tr[2] / 1000);
+    check("a gate says ready only when its sensor is at full speed", seen > 0 && bad == 0);
+    check("and both say so within 500 ms", tr[1] > 0 && tr[2] > 0 && tr[1] < 500e3 && tr[2] < 500e3);
+    runTo(UA.g.t + 3 * S); write(UA, {0x38, 0}); runTo(UA.g.t + 0.2 * S); k = UA.g.notes.size(); tr[1] = tr[2] = 0; write(UA, {0x38, 1}); t0 = UA.g.t;
+    runTo(t0 + 0.5 * S, [&] { for (; k < UA.g.notes.size(); k++) { auto& d = UA.g.notes[k].d; if (d[0] == 0x22 && (d[10] & GI2_TIMING) && !tr[d[2]]) tr[d[2]] = UA.g.t - t0; } });
+    printf("  the next rep, sensors awake: %.0f and %.0f ms\n", tr[1] / 1000, tr[2] / 1000);
+    check("a rep started with the sensors awake is answered within 100 ms", tr[1] && tr[2] && tr[1] < 100e3 && tr[2] < 100e3);
+  } else if (s == "oled-timers") {     // full, dim at 60 s, off at 5 min, measured from the last activity
+    pair(); runTo(20 * S); tapB1(UA); runTo(UA.g.t + 1 * S); tapB1(UA); double t0 = UA.g.t; int lv = 255; double tDim = 0, tOff = 0;
+    UA.g.loopCostUs = UB.g.loopCostUs = 400;
+    auto idle = [&](double from, double secs) { tDim = tOff = 0; lv = bright(UA); runTo(from + secs * S, [&] { int n = bright(UA); if (n == lv) return; lv = n; if (n == 8 && !tDim) tDim = UA.g.t; if (n == 0 && !tOff) tOff = UA.g.t; }); };
+    idle(t0, 310); printf("  dims %.1f s and turns off %.1f s after the last button press\n", (tDim - t0) / S, (tOff - t0) / S);
+    check("dims at 60 s, not before", tDim && std::fabs((tDim - t0) / S - 60) < 0.5);
+    check("off at 5 min, not before", tOff && std::fabs((tOff - t0) / S - 300) < 0.5); check("and stays off", bright(UA) == 0);
+    UA.g.dist = breaks({UA.g.t + 1 * S}, 0.3 * S); double br = UA.g.t + 1 * S; runTo(br + 0.6 * S);
+    check("a beam break brings it back to full", bright(UA) == 255);
+    double last = br + 0.3 * S; idle(last, 70); printf("  after that break: dims %.1f s later\n", (tDim - last) / S);
+    check("and the 60 s starts again from there", tDim && std::fabs((tDim - last) / S - 60) < 0.6);
+    tapB1(UA); runTo(UA.g.t + 1 * S); check("dimmed, a button press brings it back", bright(UA) == 255 && A::saState == A::SA_ARMED);
+    idle(UA.g.t, 320); check("armed for over 5 min: never dims or turns off", !tDim && !tOff && bright(UA) == 255);
+    check("nor does the partner's, though nobody touched it", bright(UB) == 255);
+    tapB1(UA); t0 = UA.g.t; idle(t0, 62); check("cancelled: dims 60 s later", tDim && std::fabs((tDim - t0) / S - 60) < 0.5);
+    connect(UA); runTo(UA.g.t + 1 * S); check("a phone connecting brings it back", bright(UA) == 255);
+    write(UA, {0x38, 0}); runTo(UA.g.t + 62 * S); check("a connected phone with nothing started lets it dim", bright(UA) == 8);
+    write(UA, {0x38, 1}); runTo(UA.g.t + 0.1 * S); check("starting a rep in the app brings it back", bright(UA) == 255);
+  } else if (s == "oled-settings") {   // the two settings change the times, and 0 means never
+    UA.g.nvs["eqx/dim"] = {10, 0}; UA.g.nvs["eqx/off"] = {30, 0}; UB.g.nvs["eqx/dim"] = {0, 0}; UB.g.nvs["eqx/off"] = {0, 0};
+    pair(); UA.g.loopCostUs = UB.g.loopCostUs = 400; runTo(20 * S); tapB1(UA); runTo(UA.g.t + 1 * S); tapB1(UA); double t0 = UA.g.t;
+    runTo(t0 + 9 * S); check("set to 10 s: still full at 9", bright(UA) == 255); runTo(t0 + 11 * S); check("dim at 11", bright(UA) == 8);
+    runTo(t0 + 29 * S); check("set to 30 s: still on at 29", bright(UA) == 8); runTo(t0 + 31 * S); check("off at 31", bright(UA) == 0);
+    runTo(t0 + 400 * S); check("0 means never, for both", bright(UB) == 255);
+#endif
   } else if (s == "wake") {            // power saving: enters only when idle, leaves when armed
     pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S);
     check("an idle pair with a current app drops to 10 Hz", UA.g.lunaLow && UB.g.lunaLow);
@@ -323,11 +418,16 @@ int main(int argc, char** argv) {
     pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S); check("starts at 10 Hz", UA.g.lunaLow);
     UA.g.lunaDropPsOffEcho = true; write(UA, {0x38, 1}); runTo(UA.g.t + 2 * S);
     check("the sensor is at 250 Hz 2 s after ARM all the same", !UA.g.lunaLow && !UA.g.lunaResetTo100 && !A::lunaWaking);
+  } else if (s == "ps-off-missed") {   // it never hears the first "power saving off", but does hear "250 Hz"
+    pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S); check("starts at 10 Hz", UA.g.lunaLow);
+    UA.g.lunaMissPsOff = true; write(UA, {0x38, 1}); runTo(UA.g.t + 2 * S);
+    check("the sensor is at 250 Hz 2 s after ARM all the same", !UA.g.lunaLow && !A::lunaWaking);
   } else if (s == "legacy-partner") {  // only with EQ_PARTNER=an a3 or a4 sketch, so not in the list
     pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); int slow = 0;
     runTo(90 * S, [&] { if (UA.g.lunaLow || UB.g.lunaLow) slow++; });
     check("beside a gate-g1 partner, an idle gate-g2 never slows its sensor", slow == 0);
     write(UA, {0x38, 1}); runTo(UA.g.t + 0.5 * S); check("and arming still works", A::appArmed);
+    write(UA, {0x38, 0}); runTo(UA.g.t + 1 * S); A::saState = A::SA_READY; tapB1(UA); check("and B1 arms at once beside it", A::saState == A::SA_ARMED);
   } else if (s == "splits") {          // not a test: one setup, many runs, for scripts/sim-splits.mjs
     auto env = [](const char* k, double d) { const char* v = getenv(k); return v && *v ? atof(v) : d; };
     auto txt = [](const char* k, const char* d) { const char* v = getenv(k); return std::string(v ? v : d); };

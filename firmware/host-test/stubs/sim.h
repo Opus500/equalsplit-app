@@ -35,7 +35,7 @@ struct GateSim {
   std::function<int(double)> dist = [](double) { return 0; };
   std::function<int(double)> amp  = [](double) { return 1000; };
   // Luna
-  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaDropPsOffEcho = false, lunaResetTo100 = false, lunaDeaf = false, lunaGarbled = false;
+  bool lunaAlive = true, lunaLow = false, lunaDropPsOnEcho = false, lunaDropPsOffEcho = false, lunaResetTo100 = false, lunaDeaf = false, lunaMissPsOff = false, lunaGarbled = false;
   double lunaPpm = 0;                          // the sensor runs on its own clock
   // A measurement reaches available() this long after it was taken: 9 bytes at 115200
   // baud, then the 1-symbol RX timeout that makes the ESP32 driver hand them over.
@@ -53,6 +53,7 @@ struct GateSim {
   int pin[64]; int pinModeOf[64]; int battPinMv = 2000;
   // OLED
   bool hasOled = true; int oledAddr = 0x3C; int oledOffCount = 0; int renders = 0;
+  bool oledOn = true; int oledContrast = 255; std::vector<std::string> text;   // what the panel shows
   // buzzer
   int toneHz = 0; std::vector<std::pair<double,int>> tones; std::vector<int> digitalWrites25;
   // radio / BLE

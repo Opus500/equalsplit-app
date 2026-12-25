@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b4 (b3 + review fixes)"
+#define FW_BUILD "gate-g2-b5 (b4 + never armed on a slow sensor)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -125,6 +125,7 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define CAP2_START_SIGNAL  0x08
 #define CAP2_ARM           0x10
 #define CAP2_RANGE_PREVIEW 0x20   // PREVIEW 0x3B / DIST 0x23, and GATE_INFO[10] BLOCKED
+#define CAP2_TIMING_ACK    0x40   // GATE_INFO[10] carries GI2_TIMING
 
 // GATE_INFO / STATUS_REPLY[10] flags.
 #define GI_LOW_BATT    0x01
@@ -134,9 +135,11 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define GI_SA_ACTIVE   0x10   // standalone / mirror run armed or running, or start signal
 #define GI_LUNA_LOW    0x20   // this gate's TF-Luna is in power saving right now
 #define GI_BUZZER_ON   0x40   // feedback beeps enabled
-#define GI_LUNA_WAKING 0x80   // leaving power saving: not yet confirmed back at 250 Hz
+#define GI_LUNA_WAKING 0x80   // not in power saving, but not confirmed at 250 Hz either
 // GATE_INFO [10] flags2 (the [8] flags byte is full)
 #define GI2_BLOCKED    0x01   // the beam has read broken for BLOCKED_HOLD_MS: something is in front
+#define GI2_TIMING     0x02   // this gate knows a run is armed or running here or on a partner, so its
+                              // sensor will not slow down: the proof an arm waits for
 
 // ===================== GATT (end-state, §3) =================================
 #define UUID_SERVICE  "7E5D0001-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
@@ -249,6 +252,7 @@ uint8_t  lunaTries = 0;
 uint8_t  lunaPsOnFails = 0;        // consecutive PS-on failures; 3 = give up until reboot
 bool     lunaLow = false;          // true only once PS-on is CONFIRMED by its echo
 bool     lunaWaking = false;       // PS-off sent, full rate not yet confirmed
+bool     lunaSlow = false;         // awake, but measured under 200 frames/s for 2 s (or silent)
 bool     lunaLowOk = true;         // false after repeated PS-on failure (caps2 bit cleared)
 bool     lunaRateOk = false;       // 250 Hz echo seen since the last wake / boot
 uint8_t  lunaEcho[8]; uint8_t lunaEchoLen = 0; bool lunaEchoNew = false;
@@ -294,6 +298,11 @@ bool     lastBleConnected = false;
 uint8_t  peerInfoFlags[PEER_SLOTS];   // indexed like the peer table
 uint8_t  peerInfoPct[PEER_SLOTS];
 unsigned long peerInfoMs[PEER_SLOTS];
+uint8_t  peerInfoCaps[PEER_SLOTS], peerInfoFlags2[PEER_SLOTS];
+unsigned long peerFirstMs[PEER_SLOTS];
+// A live partner that has sent no GATE_INFO for this long is older firmware (it sends one
+// every 2 s), and older firmware never slows its sensor.
+const unsigned long PEER_NO_INFO_MS = 8000;
 const unsigned long PEER_INFO_FRESH_MS = 6000;
 uint8_t  lastInfoFlags = 0xFF;
 unsigned long lastInfoMs = 0, infoRepeatDueMs = 0;
@@ -382,6 +391,7 @@ const unsigned long REB_SPACING_MS = 7;   // ~5-10ms so copies don't die togethe
 // ===================== standalone consumer (§12.1 + Mode 1/2 + mirror) =====
 enum SaState {
   SA_NO_GATE, SA_SYNCING, SA_READY,
+  SA_STARTING,       // B1 pressed, waiting for both sensors to be at 250 Hz
   SA_ARMED,          // Mode 1 armed (B1)
   SA_RUNNING,        // Mode 1 running (also used for app-mirror runs)
   SA_M2_HOLD,        // Mode 2: B2 held, waiting for release-to-GO
@@ -487,6 +497,8 @@ void lunaBootInit();
 void lunaWake();
 void lunaService(unsigned long nowMs);
 bool lunaWantLowPower(unsigned long nowMs);
+bool lunaAtFull();
+uint8_t saSlowSensors(unsigned long nowMs, bool confirmed);
 bool timingActive(unsigned long nowMs);
 void lunaOnDataFrame(unsigned long nowUs);
 void battService(unsigned long nowMs);
@@ -1164,6 +1176,7 @@ void notePeerHeartbeat(const uint8_t* mac, uint8_t set, unsigned long now) {
   memcpy(peerMacs[slot], mac, 6);
   peerSet[slot] = set;
   peerLastMs[slot] = now;
+  peerFirstMs[slot] = now; peerInfoMs[slot] = 0;     // nothing the slot's last owner said applies
 }
 
 // Front-door verdict for NON-heartbeat frames: -1 unknown, 0 foreign, 1 member.
@@ -1205,6 +1218,7 @@ void saGo(SaState s) {
   if (s == saState) return;
   SaState prev = saState;
   saState = s;
+  if (s == SA_STARTING) saShownMs = millis();
   markActivity();
   // g2 feedback beeps (rev 3, if enabled). Real standalone runs only: a MIRROR is
   // the app's run, and the app decides whether to beep for it (BEEP 0x39).
@@ -1221,8 +1235,10 @@ void saOnB1(unsigned long nowMs) {
   if ((long)(nowMs - saBtnLockMs) < 0) return;
   switch (saState) {
     case SA_READY:                                             // arm Mode 1 (real) —
-      if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_ARMED); }
+      // STARTING first: saService arms it once both sensors are at full speed
+      if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_STARTING); }
       break;                          // >1 other = stray on channel → refuse (screen shows Ng!)
+    case SA_STARTING:
     case SA_ARMED:   saGo(SA_READY); break;                    // cancel arm
     case SA_RUNNING: saMirror = false; saGo(SA_READY); break;  // cancel run / stop mirror
     case SA_M2_HOLD: case SA_M2_RUN1: case SA_M2_RUN2:
@@ -1300,6 +1316,25 @@ void saOnEvent(uint8_t type, bool local, uint32_t us) {
     return;
   }
 }
+// Which sensors are not at full speed: bit0 this gate, bit1 the partner.
+// confirmed = true asks for proof before arming: the partner must also say it has heard
+// that a run is starting (GI2_TIMING), because until then it may be about to slow down.
+// confirmed = false reports only what is KNOWN to be slow, so that one lost message
+// does not take a run that is already armed away from the athlete.
+uint8_t saSlowSensors(unsigned long nowMs, bool confirmed) {
+  uint8_t slow = lunaAtFull() ? 0 : 1;
+  for (int i = 0; i < PEER_SLOTS; i++) {
+    if (peerLastMs[i] == 0 || peerSet[i] != bootedSetNumber) continue;
+    if (ageMs(nowMs, peerLastMs[i]) >= PEER_TIMEOUT_MS) continue;          // not live
+    unsigned long since = ageMs(nowMs, peerInfoMs[i] ? peerInfoMs[i] : peerFirstMs[i]);
+    if (since >= PEER_NO_INFO_MS) continue;                                // older firmware
+    bool fresh = peerInfoMs[i] && since < PEER_INFO_FRESH_MS;
+    if (!fresh) { if (confirmed) slow |= 2; continue; }
+    if (peerInfoFlags[i] & (GI_LUNA_LOW | GI_LUNA_WAKING)) slow |= 2;
+    else if (confirmed && (peerInfoCaps[i] & CAP2_TIMING_ACK) && !(peerInfoFlags2[i] & GI2_TIMING)) slow |= 2;
+  }
+  return slow;
+}
 void saService(unsigned long now) {
   bool peer   = otherGateCount(now) >= 1;   // any live partner (strays gate ARMING, not READY)
   bool synced = timeSynced;
@@ -1307,8 +1342,12 @@ void saService(unsigned long now) {
   // (wait) vs READY. A lone gate can't split, so READY needs a peer, not just sync.
   if (saState == SA_NO_GATE || saState == SA_SYNCING || saState == SA_READY) {
     saGo(!peer ? SA_NO_GATE : (!synced ? SA_SYNCING : SA_READY));
+  } else if (saState == SA_STARTING) {
+    if (!peer || !synced) saGo(!peer ? SA_NO_GATE : SA_SYNCING);
+    else if (!saSlowSensors(now, true)) saGo(SA_ARMED);                     // and the armed beep
   } else if (saState == SA_ARMED) {
     if (!peer || !synced) saGo(!peer ? SA_NO_GATE : SA_SYNCING);            // lost readiness
+    else if (!saMirror && saSlowSensors(now, false)) saGo(SA_STARTING);     // a sensor slowed or stopped
     else if (saMirror && (long)(now - saTimeoutAtMs) >= 0) saGo(SA_READY);  // stale mirror-arm
   } else if (saState == SA_RUNNING || saState == SA_M2_RUN1 || saState == SA_M2_RUN2) {
     if ((long)(now - saTimeoutAtMs) >= 0) {
@@ -1326,6 +1365,7 @@ void saRender() {
   // redraw key: state + a value (running bucket / result / recent count) so the
   // OLED isn't thrashed. Typography/positions are lifted from gate1_ble b8.
   char key[28];
+  uint8_t slow = 0;                                             // SA_STARTING: who is late
   uint8_t others = otherGateCount(millis());                    // g1: live gate count
   bool    pend   = (params.setNumber != bootedSetNumber);       // g1: reboot pending
   switch (saState) {
@@ -1333,6 +1373,8 @@ void saRender() {
     case SA_SYNCING: strcpy(key, "sync"); break;
     case SA_READY:   snprintf(key, sizeof(key), "rdy%u_%u_%u_%u", (unsigned)recentCount,
                               (unsigned)others, pend ? 1u : 0u, (unsigned)(battPct / 5)); break;
+    case SA_STARTING: slow = ageMs(millis(), saShownMs) < 3000 ? 0 : saSlowSensors(millis(), true);
+                      snprintf(key, sizeof(key), "start%u", (unsigned)slow); break;
     case SA_ARMED:   strcpy(key, "armed"); break;
     case SA_M2_HOLD: strcpy(key, "m2hold"); break;
     case SA_TIMEOUT: strcpy(key, "tmo"); break;
@@ -1402,6 +1444,13 @@ void saRender() {
       }
       break;
     }
+    case SA_STARTING:                             // normally ~0.1 s; past 3 s, say what is wrong
+      u8g2.drawStr(0, 10, "MODE 1");
+      u8g2.setFont(u8g2_font_ncenB14_tr); u8g2.drawStr(5, 38, "STARTING");
+      u8g2.setFont(u8g2_font_ncenB08_tr);
+      u8g2.drawStr(0, 56, slow == 0 ? "Wait..." : slow == 1 ? "This sensor is slow"
+                        : slow == 2 ? "Other sensor is slow" : "Both sensors are slow");
+      break;
     case SA_ARMED:                                // v1 Mode-1 ACTIVATED
       u8g2.drawStr(0, 10, "MODE 1");
       u8g2.setFont(u8g2_font_ncenB14_tr); u8g2.drawStr(5, 38, "ACTIVATED");
@@ -1494,13 +1543,13 @@ void extParamsSave() {
   Serial.println("[param] g2 settings persisted");
 }
 uint8_t caps2() {
-  uint8_t c = CAP2_ARM | CAP2_RANGE_PREVIEW;
+  uint8_t c = CAP2_ARM | CAP2_RANGE_PREVIEW | CAP2_TIMING_ACK;
   if (lunaLowOk) c |= CAP2_LUNA_LOWPOWER;
   if (hwRev >= 3) c |= CAP2_BATTERY | CAP2_BUZZER | CAP2_START_SIGNAL;
   return c;
 }
 bool saIsActive() {
-  return saState == SA_ARMED || saState == SA_RUNNING || saState == SA_M2_HOLD ||
+  return saState == SA_STARTING || saState == SA_ARMED || saState == SA_RUNNING || saState == SA_M2_HOLD ||
          saState == SA_M2_RUN1 || saState == SA_M2_RUN2;
 }
 uint8_t gateInfoFlags() {
@@ -1511,9 +1560,12 @@ uint8_t gateInfoFlags() {
   if (bleConnected && !appArmSeen) f |= GI_LEGACY_APP;
   if (saIsActive() || ssPending) f |= GI_SA_ACTIVE;
   if (lunaLow) f |= GI_LUNA_LOW;
-  if (lunaWaking) f |= GI_LUNA_WAKING;   // the app holds a rep until this clears
+  if (!lunaLow && !lunaAtFull()) f |= GI_LUNA_WAKING;   // the app holds a rep until this clears
   if (hwRev >= 3 && xp.buzzerEnable) f |= GI_BUZZER_ON;
   return f;
+}
+uint8_t gateInfoFlags2() {
+  return (gateBlocked ? GI2_BLOCKED : 0) | (timingActive(millis()) ? GI2_TIMING : 0);
 }
 // Activity also WAKES THE DISPLAY at once, not on the next oledService pass, so a
 // result, an arm or a beam is never drawn onto a dimmed or blank screen.
@@ -1555,6 +1607,11 @@ void lunaBootInit() {
   lunaPend = LP_NONE; lunaLow = false; lunaWaking = false;
   lunaFpsWindowMs = millis();
 }
+// The one test for "this sensor can time": awake, 25 fast frames in a row seen since it
+// was last woken (or since power-up), not on its way into power saving, not slow since.
+bool lunaAtFull() {
+  return !lunaLow && !lunaWaking && lunaPend != LP_PS_ON && lunaFastRun >= 25 && !lunaSlow;
+}
 // Called for every valid data frame: frame-rate counter + wake-latency measure.
 void lunaOnDataFrame(unsigned long nowUs) {
   lunaFramesThisSec++;
@@ -1563,7 +1620,7 @@ void lunaOnDataFrame(unsigned long nowUs) {
     else lunaFastRun = 0;
     if (lunaWaking && lunaFastRun >= 25 && lunaWakeSentUs) {   // ~100 ms of 250 Hz frames
       lunaLastWakeMs = (long)((nowUs - lunaWakeSentUs) / 1000);
-      lunaWaking = false;
+      lunaWaking = false; lunaSlow = false; lunaSlowSecs = 0;   // just measured
       lastInfoFlags = 0xFF;                       // tell the app and the partner now
       Serial.printf("[luna] back to 250 Hz %ld ms after power saving off\n", lunaLastWakeMs);
     }
@@ -1644,6 +1701,10 @@ void lunaService(unsigned long nowMs) {
   bool want = lunaWantLowPower(nowMs);
   if (!want) lunaIdleSinceMs = nowMs;
   if (lunaLow && !want) { lunaWake(); return; }
+  // Both commands answered, yet no fast frames: a "power saving off" the sensor never
+  // heard, followed by a "250 Hz" it did, used to end here with the sensor at 10 Hz for
+  // good. 25 fast frames take 0.1 s, so by 0.3 s it is not coming: start again.
+  if (lunaWaking && nowMs - lunaPendMs >= 300) { lunaSend(LUNA_PS_OFF, LP_PS_OFF); return; }
   // WATCHDOG: at full rate the frames themselves are the truth. Two slow seconds in
   // a row (a sensor that browned out comes back at its 100 Hz default) and the rate
   // is set again; at most every 5 s, so a sensor that cannot do it is not hammered.
@@ -1746,7 +1807,7 @@ void startSignalService(unsigned long nowMs) {
 // ===================== g2: GATE_INFO (0x22) ================================
 //   [0] 0x22  [1] ver  [2] gate_id  [3] hw_rev  [4] caps2  [5] battery %
 //   [6..7] battery mV (u16 LE, 0 = none)  [8] flags  [9] fw_ver
-//   [10] flags2 (bit0 BLOCKED)                                         (11 bytes)
+//   [10] flags2 (bit0 BLOCKED, bit1 TIMING)                                   (11 bytes)
 // Version stays 1: [10] is an append, and readers take v1 fields from a longer frame.
 void sendGateInfo() {
   uint8_t f[11];
@@ -1754,7 +1815,7 @@ void sendGateInfo() {
   f[4] = caps2(); f[5] = (hwRev >= 3) ? battPct : 0xFF;
   f[6] = battMv & 0xFF; f[7] = (battMv >> 8) & 0xFF;
   f[8] = gateInfoFlags(); f[9] = V2_FW_VER;
-  f[10] = gateBlocked ? GI2_BLOCKED : 0;
+  f[10] = gateInfoFlags2();
   esp_now_send(bcastMAC, f, sizeof(f));
   notifyEvent(f, sizeof(f));                      // the app learns the bridge's own info
 }
@@ -1763,12 +1824,13 @@ void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len) {
   int i = findPeer(src);
   if (i < 0) return;
   peerInfoFlags[i] = f[8]; peerInfoPct[i] = f[5]; peerInfoMs[i] = millis();
+  peerInfoCaps[i] = f[4]; peerInfoFlags2[i] = len >= 11 ? f[10] : 0;
 }
 void gateInfoService(unsigned long nowMs) {
   // blocked: broken and not cleared for BLOCKED_HOLD_MS
   gateBlocked = v2LastBeam && beamBrokenSinceMs && ageMs(nowMs, beamBrokenSinceMs) >= BLOCKED_HOLD_MS;
   uint8_t fl = gateInfoFlags();
-  uint8_t fl2 = gateBlocked ? GI2_BLOCKED : 0;
+  uint8_t fl2 = gateInfoFlags2();
   bool changed = (fl != lastInfoFlags) || (fl2 != lastInfoFlags2);
   if (changed || (nowMs - lastInfoMs) >= GATE_INFO_PERIOD_MS) {
     lastInfoFlags = fl; lastInfoFlags2 = fl2; lastInfoMs = nowMs;
@@ -2276,6 +2338,8 @@ void loop() {
     lunaBytesSec = lunaBytesNow; lunaBadSec = lunaBadNow; lunaBytesNow = lunaBadNow = 0;
     if (lunaLow || lunaWaking || lunaPend != LP_NONE || lunaFps >= 200) lunaSlowSecs = 0;
     else if (lunaSlowSecs < 250) lunaSlowSecs++;
+    if (lunaSlowSecs >= 2) lunaSlow = true;                    // stays set through the repair,
+    else if (lunaFps >= 200) lunaSlow = false;                 // until a full second is fast again
   }
   if (has_display && !oledTestEndMs) {
     if (oledStep < OLED_STEPS) oledPump();

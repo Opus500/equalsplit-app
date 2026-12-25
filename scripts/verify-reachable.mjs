@@ -958,17 +958,13 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('ARM follows the session, and the first message on a ready session announces the app',
     /if \(armSentRef\.current !== sessionActive\) send\(sessionActive\);/.test(prov));
   truthy('and refreshes inside the gate’s 90 s expiry', /setInterval\(\(\) => send\(true\), 30000\)/.test(prov));
-  // A REP NEVER STARTS ON A 10 Hz SENSOR: the beam-started engines wait for every
-  // g2 gate to report it has left power saving and is confirmed back at 250 Hz.
-  truthy('sensors are ready only without LUNA_LOW and LUNA_WAKING',
-    /\(g\.flags & \(GI_LUNA_LOW \| GI_LUNA_WAKING\)\) === 0/.test(prov));
+  // A REP NEVER STARTS ON A SLOW SENSOR. The waiting itself is run in verify-sensors.mjs.
   for (const [name, gated] of [['arm', 'armGated'], ['armDrill', 'armDrillGated'], ['armRepeat', 'armRepeatGated']]) {
     truthy(`${name} waits for the sensors`, new RegExp(`${name}: ${gated},`).test(prov));
   }
   truthy('so does the start signal', /afterSensorsReady\(\(\) => startSignalNow\(/.test(prov));
-  truthy('but a rest rep does not — its start is the tap itself', /armRestRep: armRestRepNow,/.test(prov) &&
+  truthy('but a rest rep starts at once: its start is the tap itself', /armRestRep: armRestRepNow,/.test(prov) &&
     !/afterSensorsReady\(\(\) => armRestRep/.test(prov));
-  truthy('a dropped confirmation cannot lock the coach out', /Date\.now\(\) - t0 > 2500/.test(prov));
   // Start-signal runs are ordinary Timer runs with a buzzer-start tag.
   const timerSave = code(join(SRC, 'screens', 'TimerScreen.tsx'));
   const sigSave = timerSave.slice(timerSave.indexOf("engine: 'start-signal'") - 200, timerSave.indexOf("engine: 'start-signal'"));
@@ -997,7 +993,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('the radio never sleeps (contract §15)', (fw.match(/WiFi\.setSleep\(false\)/g) || []).length === 2);
   truthy('the a3 params blob is untouched', /static_assert\(sizeof\(Params\) == 16/.test(fw));
   truthy('80 MHz stays off unless chosen', /#define EQ_CPU_80MHZ 0/.test(fw));
-  truthy('a wake is reported until 250 Hz is confirmed', /if \(lunaWaking\) f \|= GI_LUNA_WAKING;/.test(fw));
+  truthy('a wake is reported until 250 Hz is confirmed', /if \(!lunaLow && !lunaAtFull\(\)\) f \|= GI_LUNA_WAKING;/.test(fw));
   // The display wakes on activity at once, and never dims or blanks while armed.
   truthy('activity wakes the OLED immediately', /void markActivity\(\) \{ lastActivityMs = millis\(\); oledWakeNow\(\); \}/.test(fw));
   truthy('a beam edge is activity', /V2_BEAM_CLEAR, sharedMicros\(\), 0\);\s*markActivity\(\);/.test(fw));
