@@ -81,6 +81,8 @@ export const CAP2_LUNA_LOWPOWER = 0x04;
 export const CAP2_START_SIGNAL = 0x08;
 export const CAP2_ARM = 0x10;
 export const CAP2_RANGE_PREVIEW = 0x20;
+/** GATE_INFO [10] carries GI2_TIMING (gate-g2-b5 on). */
+export const CAP2_TIMING_ACK = 0x40;
 
 /** GATE_INFO / STATUS_REPLY[10] flags. */
 export const GI_LOW_BATT = 0x01;
@@ -90,10 +92,12 @@ export const GI_LEGACY_APP = 0x08;
 export const GI_SA_ACTIVE = 0x10;
 export const GI_LUNA_LOW = 0x20;
 export const GI_BUZZER_ON = 0x40;
-/** Leaving power saving, not yet confirmed back at 250 Hz. A rep waits for it. */
+/** Not in power saving, but not confirmed at 250 Hz either. A rep waits for it. */
 export const GI_LUNA_WAKING = 0x80;
 /** GATE_INFO [10] flags2: the beam has read broken for 3 s — something is in front. */
 export const GI2_BLOCKED = 0x01;
+/** flags2: the gate knows something is being timed, so its sensor will not slow down. */
+export const GI2_TIMING = 0x02;
 /** TF-Luna strength that means overexposed (sunlight). */
 export const LUNA_AMP_SATURATED = 65535;
 

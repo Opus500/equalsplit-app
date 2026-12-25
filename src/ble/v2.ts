@@ -21,6 +21,7 @@ import {
   BUZZER_FLAG_START_SIGNAL,
   GI_LOW_BATT,
   GI2_BLOCKED,
+  GI2_TIMING,
   V2Cmd,
 } from './v2constants';
 
@@ -71,6 +72,8 @@ export type GateHw = {
   fwVer: number;
   /** GATE_INFO [10] (a3-era g2 builds send 10 bytes: false). */
   blocked: boolean;
+  /** GATE_INFO [10]: the gate has heard that a rep is armed. False before b5. */
+  timing: boolean;
 };
 
 /** One live preview reading (DIST 0x23). */
@@ -175,6 +178,7 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
           flags: b[8],
           fwVer: b[9],
           blocked: b.length >= 11 ? (b[10] & GI2_BLOCKED) !== 0 : false,
+          timing: b.length >= 11 ? (b[10] & GI2_TIMING) !== 0 : false,
         },
       };
     case V2Link.Dist:

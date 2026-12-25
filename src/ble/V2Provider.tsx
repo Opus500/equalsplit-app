@@ -22,6 +22,8 @@ import {
 import { useGate } from './GateProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { Evt } from './constants';
+import { Alert } from 'react-native';
+
 import { sendV2Frame } from './bleClient';
 import {
   parseV2Frame,
@@ -74,14 +76,12 @@ import {
 } from './repeats';
 import {
   BATTERY_NOT_SENSED,
-  CAP2_LUNA_LOWPOWER,
   GATE_ID_ALL,
   GI_BUZZER_ON,
   GI_LOW_BATT,
-  GI_LUNA_LOW,
-  GI_LUNA_WAKING,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
+import { sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
@@ -296,6 +296,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [hw, setHw] = useState<Record<number, GateHw>>({});
   const [signalState, setSignalState] = useState<SignalState>('idle');
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
+  // When each g2 gate last reported on itself (perfNow), keyed by gate id.
+  const hwHeardRef = useRef<Record<number, number>>({});
+  const dropRestRepRef = useRef<(gateId: number) => boolean>(() => false);
   const [armPending, setArmPending] = useState(false);
   const armPendingRef = useRef(armPending);
   armPendingRef.current = armPending;
@@ -464,6 +467,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
     const rest = restRef.current;
     rest.onOpen = () => setRestState(rest.state);
     rest.onRep = (rep) => {
+      if (dropRestRepRef.current(rep.gateId)) {
+        setRestState(rest.state);
+        return;
+      }
       setLastRestRep(rep);
       setRestState(rest.state);
       pushLog(`rest rep: ${rep.ms}ms (hand-started)`);
@@ -560,6 +567,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
           // battery here is the reserved byte [4]; GATE_INFO refreshes it.
           if (f.ext && f.gateId) {
             const ext = f.ext;
+            hwHeardRef.current[f.gateId] = perfNow();
             setHw((prev) => ({
               ...prev,
               [f.gateId]: {
@@ -572,6 +580,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
                 fwVer: f.fwVer,
                 // The status tail has no flags2: keep what GATE_INFO last said.
                 blocked: prev[f.gateId]?.blocked ?? false,
+                timing: prev[f.gateId]?.timing ?? false,
               },
             }));
           }
@@ -579,7 +588,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
           break;
         }
         case 'gateInfo':
-          if (f.gateId) setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
+          if (f.gateId) {
+            hwHeardRef.current[f.gateId] = perfNow();
+            setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
+          }
           break;
         case 'dist':
           if (f.gateId) {
@@ -622,7 +634,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
           rest.ingest(f, atMs);
           setRestState(rest.state);
           setRepeatDiag({ ...(rest.state !== 'idle' || rest.diag.beam > repeat.diag.beam ? rest.diag : repeat.diag) });
-          observer.onBeam(f.edge, f.gateId, f.micros, atMs);
+          // The gate ignores a crossing while it shows STARTING, so the observer must too.
+          if (observer.state !== 'armed' || !slowGates(hwRef.current).length) {
+            observer.onBeam(f.edge, f.gateId, f.micros, atMs);
+          }
           break;
         case 'button':
           // A gate button (B1/B2) was pressed. If opted in AND no app-driven run
@@ -743,6 +758,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     bringUpInFlight.current = gen;
     try {
       idToMacRef.current = {};
+      setHw({}); // ids are about to be dealt again, perhaps to other gates
+      hwHeardRef.current = {};
       watchRef.current.stop();
       await bringUpSession({
         alive: () => connGen.current === gen && gateRef.current.device != null,
@@ -771,6 +788,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
   // every latch cleared (discovery, sets, statuses, ids, clock anchor, engine),
   // so a reconnect rebuilds from live truth instead of stale state.
   const connected = gate.status === 'connected';
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
   useEffect(() => {
     if (!active || !connected) {
       if (!connected) {
@@ -805,6 +824,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         signalRef.current.reset();
         setSignalState('idle');
         setHw({});
+        hwHeardRef.current = {};
         armSentRef.current = null;
         setPhase('idle');
       }
@@ -872,8 +892,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
       const lost = watchRef.current.lostIds();
       if (lost.length && phase === 'ready') {
         pushLog(`gate ${lost.join(', ')} has not been heard for 20 s`);
-        // Its battery, blocked and sensor flags are now old news — and a stale
-        // "sensor asleep" flag would hold every rep for 2.5 s.
+        // Its battery, blocked and sensor flags are now old news. hwHeardRef keeps it: a
+        // rep that needs this gate must not start without hearing from it.
         setHw((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !lost.includes(Number(id)))));
         setPhase('partial');
         rebuildGates();
@@ -1179,48 +1199,67 @@ export function V2Provider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [previewOn, connected, sendFrame]);
 
-  // A REP DOES NOT START ON A 10 Hz SENSOR. ARM goes out at once; the engine arms
-  // only when every g2 gate reports it is out of power saving and confirmed back
-  // at 250 Hz (GATE_INFO without LUNA_LOW / LUNA_WAKING). A gate on older firmware
-  // never power-saves and has no entry, so it never holds a rep. If no
-  // confirmation comes within 2.5 s the rep arms anyway and the log says so — a
-  // dropped GATE_INFO must not lock the coach out of timing.
+  // A REP DOES NOT START ON A SLOW SENSOR (sensorGate.ts). ARM goes out at once; the
+  // engine arms only when every g2 gate the rep uses has proved it is at 250 Hz. If one
+  // has not within 2.5 s, NOTHING is armed and the coach is told, with a way to retry. It
+  // used to arm anyway and say so only in the log. A gate on older firmware never slows
+  // its sensor, so it never holds a rep.
   const hwRef = useRef(hw);
   hwRef.current = hw;
   const armTokenRef = useRef(0);
-  const sensorsReady = (h: Record<number, GateHw>) =>
-    Object.values(h).every(
-      (g) => (g.caps2 & CAP2_LUNA_LOWPOWER) === 0 || (g.flags & (GI_LUNA_LOW | GI_LUNA_WAKING)) === 0,
-    );
-  const afterSensorsReady = useCallback(
-    (fn: () => void, label: string) => {
+  const armNeedRef = useRef<number[] | null>(null);
+  const retryRef = useRef<(() => void) | null>(null);
+  const restWaitRef = useRef(0); // the arm token of a rest rep whose sensor is not proved yet
+  const sayNotReady = useCallback((gates: number[], what: 'not-started' | 'stopped', retry: (() => void) | null) => {
+    const m = sensorMessage(gates, what, START_ID);
+    // An alert, not a line on screen: the coach is about to say "go", and may be on any tab.
+    Alert.alert(m.title, m.body, retry ? [{ text: 'Cancel', style: 'cancel' }, { text: 'Try again', onPress: retry }] : [{ text: 'OK' }]);
+  }, []);
+  const beginSensorWait = useCallback(
+    (need: number[] | null) => {
       const token = ++armTokenRef.current;
+      armNeedRef.current = need;
       armSentRef.current = true;
       sendFrame(buildArm(true)).catch(() => {});
-      if (sensorsReady(hwRef.current)) {
+      const unproven = () => unprovenGates(hwRef.current, hwHeardRef.current, perfNow(), need);
+      const wait = () => {
+        setArmPending(true);
+        return waitForSensors({ unproven, current: () => armTokenRef.current === token, now: perfNow, delay }).then((r) => {
+          if (r.result !== 'cancelled') setArmPending(false);
+          return r;
+        });
+      };
+      return { token, proven: unproven().length === 0, wait };
+    },
+    [sendFrame],
+  );
+  const afterSensorsReady = useCallback(
+    (fn: () => void, label: string, need: number[] | null = null) => {
+      const retry = () => {
+        // The alert can outlive the link. With no gates there is nothing to wait for,
+        // and an engine armed on a dead link never fires.
+        if (!connectedRef.current) Alert.alert('Not connected', 'Reconnect the gates, then start again.');
+        else afterSensorsReady(fn, label, need);
+      };
+      retryRef.current = retry;
+      const { proven, wait } = beginSensorWait(need);
+      if (proven) {
+        setArmPending(false); // an earlier start may still have been waiting
         fn();
         return;
       }
-      setArmPending(true);
-      const t0 = Date.now();
-      const tick = () => {
-        if (armTokenRef.current !== token) return; // cancelled meanwhile
-        const ready = sensorsReady(hwRef.current);
-        if (ready || Date.now() - t0 > 2500) {
-          setArmPending(false);
-          pushLog(
-            ready
-              ? `${label}: sensors at 250 Hz after ${Date.now() - t0} ms`
-              : `${label}: sensors not confirmed at 250 Hz after 2.5 s — arming anyway`,
-          );
+      void wait().then((r) => {
+        if (r.result === 'cancelled') return;
+        if (r.result === 'ready') {
+          pushLog(`${label}: sensors at 250 Hz after ${Math.round(r.ms)} ms`);
           fn();
           return;
         }
-        setTimeout(tick, 20);
-      };
-      setTimeout(tick, 20);
+        pushLog(`${label}: NOT armed, no proof of 250 Hz from gate ${r.gates.join(', ')}`);
+        sayNotReady(r.gates, 'not-started', retry);
+      });
     },
-    [sendFrame, pushLog],
+    [beginSensorWait, sayNotReady, pushLog],
   );
   const cancelPendingArm = useCallback(() => {
     armTokenRef.current += 1;
@@ -1229,26 +1268,66 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const armGated = useCallback(async () => {
     afterSensorsReady(() => void arm(), 'Timer');
   }, [afterSensorsReady, arm]);
+  const armCompareGated = useCallback(async () => {
+    afterSensorsReady(() => void armCompare(), 'Lab');
+  }, [afterSensorsReady, armCompare]);
   const armDrillGated = useCallback(
     (config: DrillConfig) => afterSensorsReady(() => armDrill(config), config.label),
     [afterSensorsReady, armDrill],
   );
+  // One gate times a rep set, so only that gate has to be ready.
   const armRepeatGated = useCallback(
     (config: RepeatConfig, targetLaps: number | null = null) =>
-      afterSensorsReady(() => armRepeat(config, targetLaps), config.title),
+      afterSensorsReady(() => armRepeat(config, targetLaps), config.title, [config.gateId]),
     [afterSensorsReady, armRepeat],
   );
-  // NOT gated: a rest rep's START IS THE TAP, read from the phone clock at arm.
-  // Holding it for the sensors would move the start later and shorten the time.
-  // Its finish is a crossing a lap away, long after the sensors are back.
+  // A REST REP CANNOT WAIT: its START IS THE TAP, and holding it would shorten the time.
+  // Its crossing is a lap away, long after a healthy sensor is back. So it starts, and is
+  // stopped if the sensor has not proved itself in the same 2.5 s.
   const armRestRepNow = useCallback(
     (config: RepeatConfig) => {
-      armSentRef.current = true;
-      sendFrame(buildArm(true)).catch(() => {});
+      const { token, proven, wait } = beginSensorWait([config.gateId]);
+      restWaitRef.current = proven ? 0 : token;
       armRestRep(config);
+      if (proven) {
+        setArmPending(false);
+        return;
+      }
+      void wait().then((r) => {
+        if (r.result === 'cancelled') return;
+        restWaitRef.current = 0;
+        if (r.result === 'ready') return;
+        cancelRestRep();
+        pushLog(`rest rep stopped: no proof of 250 Hz from gate ${r.gates.join(', ')}`);
+        sayNotReady(r.gates, 'stopped', null);
+      });
     },
-    [sendFrame, armRestRep],
+    [beginSensorWait, armRestRep, cancelRestRep, sayNotReady, pushLog],
   );
+  // Crossed before its sensor was proved: the time cannot be trusted, so it is not a rep.
+  dropRestRepRef.current = (gateId) => {
+    if (!restWaitRef.current || restWaitRef.current !== armTokenRef.current) return false;
+    restWaitRef.current = 0;
+    cancelPendingArm();
+    pushLog('rest rep not saved: crossed before the sensor was at 250 Hz');
+    sayNotReady([gateId], 'stopped', null);
+    return true;
+  };
+
+  // ARMED, AND A SENSOR SLOWS DOWN OR STOPS before anyone has started: the same rule, so
+  // stand the rep down and say so. A rep already running is left alone.
+  const waitingForStart =
+    engineState === 'armed' || drillState === 'armed' || repeatState === 'armed' || signalState === 'waiting';
+  useEffect(() => {
+    if (!waitingForStart) return;
+    const gates = slowGates(hw, armNeedRef.current);
+    if (!gates.length) return;
+    cancelPendingArm();
+    standDown();
+    sendFrame(buildRunHint(GATE_ID_ALL, false)).catch(() => {}); // the gate's display too
+    pushLog(`stood down: gate ${gates.join(', ')} reports a slow sensor`);
+    sayNotReady(gates, 'stopped', retryRef.current);
+  }, [waitingForStart, hw, cancelPendingArm, standDown, sendFrame, pushLog, sayNotReady]);
 
   // ---- g2: start signal, beeps, buzzer setting ---------------------------
   const startSignalNow = useCallback(
@@ -1356,7 +1435,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     bringUp,
     arm: armGated,
     droppedRep,
-    armCompare,
+    armCompare: armCompareGated,
     resetEngine: () => {
       cancelPendingArm();
       resetEngine();
@@ -1387,7 +1466,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
     restState,
     lastRestRep,
     armRestRep: armRestRepNow,
-    cancelRestRep,
+    cancelRestRep: () => {
+      cancelPendingArm();
+      cancelRestRep();
+    },
     clearLastRestRep,
     lastStandaloneRun,
     changeSet,

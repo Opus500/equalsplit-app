@@ -102,7 +102,7 @@ console.log('\n4. NEW app + g2 firmware: the tail and GATE_INFO are read');
   check('GATE_INFO parses', g?.kind, 'gateInfo');
   check('its fields', g.hw, {
     hwRev: 3, caps2: caps2v3, batteryPct: 82, batteryMv: 0x0f10, lowBattery: true,
-    flags: C.GI_LOW_BATT | C.GI_PHONE, fwVer: 4, blocked: false,
+    flags: C.GI_LOW_BATT | C.GI_PHONE, fwVer: 4, blocked: false, timing: false,
   });
   check('a rev-2 GATE_INFO says battery not sensed',
     NEW.parseV2Frame(new Uint8Array([0x22, 1, 1, 2, C.CAP2_ARM, 0xff, 0, 0, 0, 4])).hw.batteryPct, null);
@@ -160,6 +160,8 @@ console.log('\n7. live distance preview and the blocked flag (gate-g2-b1)');
   check('a 10-byte GATE_INFO (g2 builds before b1) is not blocked', NEW.parseV2Frame(gateInfo).hw.blocked, false);
   check('an 11-byte one carries the flag',
     NEW.parseV2Frame(new Uint8Array([...gateInfo, C.GI2_BLOCKED])).hw.blocked, true);
+  check('byte 10 bit 1 is "this gate knows a rep is armed" (gate-g2-b5)',
+    [0, C.GI2_BLOCKED, C.GI2_TIMING].map((x) => NEW.parseV2Frame(new Uint8Array([...gateInfo, x])).hw.timing), [false, false, true]);
   check('and the old app still ignores GATE_INFO of any length', OLD.parseV2Frame(new Uint8Array([...gateInfo, 1])), null);
   check('PREVIEW on', Array.from(NEW.buildPreview(0xff, true)), [0x3b, 0xff, 1]);
 }
