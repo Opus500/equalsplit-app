@@ -1,6 +1,6 @@
 # v3 board bring-up test
 
-Do this once per new board, in order. Firmware: `gate-g2-b4` from `fix/gate-v3-audit`. The commands
+Do this once per new board, in order. Firmware: `gate-g2-b5` from `fix/gate-v3-audit`. The commands
 pass in the simulator but have not run on a real board. Pin numbers come from `gate-v3.kicad_pcb`.
 
 You need a multimeter, a 3.3 V USB serial adapter, a charged cell with its 5 V supply, a second
@@ -37,7 +37,7 @@ Switch off, fit the sensor, display and buzzer, and switch on again.
    Before Sketch Upload **Disabled**.
 3. Hold **Boot**, tap **Reset**, release Boot, then upload. Tap Reset when it finishes.
 4. Serial Monitor: **115200**, line ending **Newline**. Without Newline no command gets an answer.
-5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b4 ...`
+5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b5 ...`
 6. Send `HWREV 3`. It restarts. Pass: `[boot] hw rev 3 (NVS)` and a three-part chirp.
 
 ## 4. Run the tests

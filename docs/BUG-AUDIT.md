@@ -140,6 +140,9 @@ fixed on the same branches, each with a test that fails without the fix.
 | R8 | Heartbeats arriving in one batch after the phone slept | Read as a restarted gate | App |
 | R9 | The "phone lost the gate" note | Came back on screen after a later good rep | App |
 | R10 | The queue for phone commands had no safeguard between the gate's two processors | In theory, a half-written command. Never seen | g2-b2, b3 |
+| R11 | The R3 fix still had a hole: "power saving off" missed by the sensor, "250 Hz" answered | The gate stopped asking and the sensor stayed at 10 readings a second for the whole rep | g2-b4 |
+
+R11 was found later, while making b5. Test: `ps-off-missed`.
 
 Looked at and left: extra status requests can still push out one display command on a3, which holds only
 one. The display may then not follow the app for that rep. Timing is not affected, and a4 fixes it.
@@ -160,14 +163,24 @@ one. The display may then not follow the app for that rep. Timing is not affecte
 - No message of any type or length makes the app crash or invent a feature.
 - The detection rule is identical in every build.
 
+## Weak spots fixed in g2-b5
+| # | Was | Now | Tests |
+|---|---|---|---|
+| W1 | If a sensor had not confirmed full speed after 2.5 s, the app armed anyway and only the log said so | Nothing is armed. The app says which gate, with Try again. A rest rep, which starts on the tap, is stopped instead | `verify-sensors`, `ready-flags` |
+| W2 | B1 showed ACTIVATED at once, while the sensors were still waking | STARTING until both are at full speed, then ACTIVATED | `b1-start`, `b1-slow`, `b1-partner-slow`, `b1-race`, `b1-sensor-dies` |
+
+The 60 s dim and 5 min off timers now have tests too: `oled-timers`, `oled-settings`.
+
 ## Found and not fixed
+- B2 runs (Mode 2) do not wait for the sensors. Holding B2 wakes them, so they normally have the hold and the
+  run to the first gate to do it in.
+- If a sensor slows or stops while a rep is already running, the app does not say so.
 Each needs a decision or a bigger change. See `QUESTIONS.md` and `APP-STATES.md`.
 - A crossing made while the phone is disconnected is never recovered.
 - A false start on the start signal is not caught.
 - "Go" still sounds if the phone disconnects during the wait.
-- A dead sensor is not reported in the app.
+- A dead sensor is not reported in the app until you try to start a rep (g2-b5). On a3 and a4, not at all.
 - After the time-keeping gate restarts mid-set, later laps in that set can be ignored.
 - If the time-keeping gate is retired and never returns, the other waits for it until restarted
   (question 10).
-- At 10 readings a second a very quick break can be missed in the moment before a B1 start wakes the sensor.
 - Old v1 clock messages are still sent on connect. Harmless, and already deferred to 1.1.

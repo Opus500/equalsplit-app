@@ -1,6 +1,6 @@
 # Gate v3 (gate-g2): bench test checklist
 
-Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b4` (not to be confused with the field build `gate-g1-a3`). Firmware and app: branch `fix/gate-v3-audit`.
+Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b5` (not to be confused with the field build `gate-g1-a3`). Firmware and app: branch `fix/gate-v3-audit`.
 New v3 board? Do `V3-BRING-UP.md` first.
 None of this has run on hardware yet. Every line is something to observe, not something known.
 
@@ -8,8 +8,8 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 
 ## 0. Flashing and provisioning
 - [ ] Arduino IDE: Tools > Partition Scheme > **Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)**, and Tools > Erase All Flash Before Sketch Upload > **Disabled**. (The sketch will not compile on any other scheme.)
-- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b4 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
-- [ ] The boot line reads `[boot] EqualSplit gate-g2-b4 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
+- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b5 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
+- [ ] The boot line reads `[boot] EqualSplit gate-g2-b5 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
 - [ ] On each **v3** board: `HWREV 3` prints "saved — rebooting", and the boot line then shows `hw rev 3`. It survives a power cycle.
 - [ ] Restore defaults (from the Lab, or B1 held at boot) does **not** change `HWREV?`.
 - [ ] At boot: `[luna] power saving off confirmed` and `[luna] 250 Hz confirmed`. If either says NOT confirmed, note the unit.
@@ -24,6 +24,7 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 ## 1b. OLED (both boards)
 - [ ] Dimmed or off, the display wakes at once on: a button press, a beam break, a new result, and an ARM from the app. A result never appears on a dim or blank screen.
 - [ ] While a run is armed or running (standalone or app), the display never dims or turns off.
+- [ ] Time it from the last button press with a stopwatch: dim at 60 s, off at 5 min.
 
 ## 2. v3 board (hw rev 3)
 - [ ] Power-on chirp.
@@ -56,6 +57,12 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 - [ ] Finish or cancel a rep: `armed=0`, power saving 10 s later. Between reps of the same drill the gates go to power saving after 10 s and wake on the next start.
 - [ ] Kill the app mid-rep: the bridge drops `armed` within 90 s and goes to power saving.
 - [ ] Disconnect the phone (or walk away): power saving after 10 s. Then a standalone B1 arm: both gates go to 250 Hz (the partner via GATE_INFO) before the athlete reaches the beam.
+- [ ] B1 with both gates asleep: the display says STARTING, then ACTIVATED (and beeps on v3). It takes a fraction of a second. Do it 10 times.
+- [ ] **A sensor that will not start (b5).** Unplug the finish gate's sensor and wait 5 s. In the app, Arm: after 2.5 s it says "Not started" and names the finish gate, and nothing is armed. Plug it back in, wait 3 s, tap Try again: it arms.
+- [ ] The same with B1: it stays on STARTING, and after 3 s says "Other sensor is slow". Plug the sensor in: ACTIVATED by itself. B1 cancels it while it waits.
+- [ ] Arm in the app, then unplug a sensor before anyone runs: within about 3 s the app says "Rep stopped" and names the gate.
+- [ ] Repeats with rest, sensor unplugged: the rep starts on the tap, then stops after 2.5 s with the same message. Nothing is saved.
+- [ ] **No false alarms:** 30 ordinary reps across all modes, some after a rest of over 10 s. "Not started" never appears. If it does, note `luna_fps` from `LOOPSTAT` on both gates: a sensor that really runs under 200 a second is now refused.
 - [ ] After any wake, LOOPSTAT never shows `rate250=unconfirmed`.
 
 ## 6. Timing accuracy unchanged
@@ -100,4 +107,4 @@ The detection-distance slider and its outdoor tests are in `DETECTION-DISTANCE-T
 - [ ] Stand in the start gate's beam for 3 s on the Timer or Modes tab: "Something is in front of the start gate" appears under the gate header; step out and it clears. Same for the finish gate. It must never cancel or block a rep — arm and run through while it shows.
 - [ ] Same test with the gates in power saving (10 Hz).
 - [ ] An a3 gate in the pair: no live line for it, the slider still works, no warning for it.
-- [ ] Old app + gate-g2-b4: works as today (no preview is ever started).
+- [ ] Old app + gate-g2-b5: works as today (no preview is ever started).

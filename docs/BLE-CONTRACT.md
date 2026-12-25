@@ -628,7 +628,8 @@ pin = cell / 2). GPIO25 is unconnected on v3. There is no charge-detect signal.
 ```
 [0..7] unchanged (§9). On rev 3: [4] battery_pct (0-100), caps bit2 buzzer_wired = 1.
 [8]  hw_rev
-[9]  caps2   bit0 BATTERY, bit1 BUZZER, bit2 LUNA_LOWPOWER, bit3 START_SIGNAL, bit4 ARM
+[9]  caps2   bit0 BATTERY, bit1 BUZZER, bit2 LUNA_LOWPOWER, bit3 START_SIGNAL, bit4 ARM,
+             bit5 RANGE_PREVIEW, bit6 TIMING_ACK (b5)
 [10] flags   (as GATE_INFO [8])
 ```
 A g2 bridge relays a partner's status whole; an a3 bridge relays 8 bytes, which the app reads as
@@ -642,7 +643,7 @@ broadcast gate to gate and relayed by the bridge to the app:
 flags: bit0 LOW_BATT, bit1 PHONE (connected here), bit2 APP_ARMED, bit3 LEGACY_APP (a phone
        here has never sent ARM), bit4 SA_ACTIVE (standalone/mirror armed or running, or a start
        signal pending), bit5 LUNA_LOW (power saving now), bit6 BUZZER_ON, bit7 LUNA_WAKING
-       (leaving power saving, 250 Hz not yet confirmed)
+       (not in power saving, but 250 Hz not confirmed: waking, or measured slow or silent)
 ```
 Receivers key it by the radio sender (membership front door, SETS-G1 §5b). A later version may
 append; receivers read the v1 fields from a longer frame.
@@ -651,7 +652,7 @@ append; receivers read the v1 fields from a longer frame.
 
 | Op | Name | Payload | Behaviour |
 |---|---|---|---|
-| `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** A rep or set has been started in the app and has not ended (the app arms on start, disarms on finish or cancel; an open screen with nothing started is not armed). The app holds a beam-started rep until every g2 gate reports neither `LUNA_LOW` nor `LUNA_WAKING` (2.5 s cap); a rest rep, whose start is the tap, is not held. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
+| `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** A rep or set has been started in the app and has not ended (the app arms on start, disarms on finish or cancel; an open screen with nothing started is not armed). The app holds a beam-started rep until every g2 gate it uses has proved its sensor is at 250 Hz (see gate-g2-b5 below); a rest rep, whose start is the tap, starts at once. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
 | `0x39` | `BEEP` | `target:u8, pattern:u8` | Feedback pattern (1 armed, 2 finish, 3 error, 4 chirp); obeys `BUZZER_ENABLE`. Relayed. |
 | `0x3A` | `START_SIGNAL` | `target:u8, min_ms:u16, max_ms:u16` | "Set" tone, random wait in [min, max], "go" tone; `BUZZER_FIRED` stamped at the go onset with **flags bit0 = 1**. `max_ms` 0 cancels. Always sounds. Relayed. Rev 3 only. |
 
@@ -695,6 +696,20 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b5: never armed on a slow sensor.** No new frames.
+- `GATE_INFO` `[10]` **bit1 `TIMING`**: this gate knows a run is armed or running, here or on a partner, so its
+  sensor will not slow down. `caps2` bit6 `TIMING_ACK` says the bit is reported. It changes, and so is sent,
+  as soon as the gate hears of the rep.
+- `LUNA_WAKING` now means "not in power saving, but not confirmed at 250 Hz": also set until 25 fast frames
+  have been seen after power-up, and after two seconds under 200 frames/s, or silence.
+- **A sensor is proved ready** when its gate's `GATE_INFO` is under 6 s old, has neither `LUNA_LOW` nor
+  `LUNA_WAKING`, and has `TIMING` if the gate reports it. The app arms only on that proof, from every g2 gate
+  the rep uses. After 2.5 s without it, nothing is armed and the coach gets a message with Try again.
+- A rest rep starts on the tap, so it cannot wait. It is stopped after the same 2.5 s.
+- B1 goes to a new state, `STARTING`, and to `ACTIVATED` on the same proof, with no time limit. It goes
+  back to `STARTING` if a sensor slows while armed. `SA_ACTIVE` is set during `STARTING`; that is what wakes
+  the partner. A live partner that sends no `GATE_INFO` for 8 s is older firmware and holds nothing.
 
 **gate-g2-b1: live distance preview and the blocked flag.**
 - `caps2` bit5 `RANGE_PREVIEW`.
