@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b5 (b4 + never armed on a slow sensor)"
+#define FW_BUILD "gate-g2-b6 (b5 + every buzzer tone at 2000 Hz)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -320,13 +320,16 @@ unsigned long battLowBeepMs = 0;
 
 // ===================== g2: buzzer (rev 3) ==================================
 struct Tone { uint16_t hz; uint16_t ms; };
-const Tone PAT_CHIRP[]  = { {2700, 60}, {0, 40}, {3200, 60} };
-const Tone PAT_ARMED[]  = { {2700, 80} };
-const Tone PAT_FINISH[] = { {3200, 120}, {0, 60}, {3200, 120} };
-const Tone PAT_LOWBAT[] = { {1800, 150}, {0, 100}, {1800, 150} };
-const Tone PAT_ERROR[]  = { {1500, 400} };
-const Tone PAT_SET[]    = { {2000, 250} };
-const Tone PAT_TEST[]   = { {2000, 400}, {0, 150}, {2700, 400}, {0, 150}, {3200, 400} };
+// The part is a passive buzzer rated at 2000 Hz: loudest there, much quieter away
+// from it. So every tone is 2000 Hz and the patterns differ by RHYTHM, never pitch.
+const uint16_t BUZZER_HZ = 2000;
+const Tone PAT_CHIRP[]  = { {BUZZER_HZ, 60}, {0, 40}, {BUZZER_HZ, 60} };       // two ticks
+const Tone PAT_ARMED[]  = { {BUZZER_HZ, 80} };                                 // one short
+const Tone PAT_FINISH[] = { {BUZZER_HZ, 120}, {0, 60}, {BUZZER_HZ, 120} };     // two
+const Tone PAT_LOWBAT[] = { {BUZZER_HZ, 150}, {0, 100}, {BUZZER_HZ, 150}, {0, 100}, {BUZZER_HZ, 150} };  // three
+const Tone PAT_ERROR[]  = { {BUZZER_HZ, 400} };                                // one long
+const Tone PAT_SET[]    = { {BUZZER_HZ, 100} };                                // short; "go" is SS_GO_MS, long
+const Tone PAT_TEST[]   = { {BUZZER_HZ, 400}, {0, 150}, {BUZZER_HZ, 400}, {0, 150}, {BUZZER_HZ, 400} };
 const Tone* patSteps = nullptr; uint8_t patLen = 0, patIdx = 0;
 unsigned long patStepEndMs = 0;
 bool     patPlaying = false;
@@ -798,7 +801,7 @@ void v2ServiceButtons(unsigned long nowMs) {
 
 void v2FireBuzzer(uint16_t durMs) {
   if (hwRev >= 3) {                       // rev 3: a tone on GPIO13, never a DC level
-    buzzTone(2700, durMs);
+    buzzTone(BUZZER_HZ, durMs);
     v2EmitLocalEvent(V2_BUZZER_FIRED, sharedMicros(), 0);   // GO reference, at fire
     return;
   }
@@ -1746,15 +1749,15 @@ void battService(unsigned long nowMs) {
   uint8_t p = battPercentFromMv(battMv);
   if (battPct == 0xFF || p >= battPct + 2 || p + 2 <= battPct) battPct = p;   // 2% hysteresis
   bool low = battLow ? (battMv < 3600) : (battMv < 3500);                      // 3.5 V on, 3.6 V off
-  if (low && !battLow) { buzzPlay(PAT_LOWBAT, 3, false); battLowBeepMs = nowMs; }
-  else if (low && (nowMs - battLowBeepMs) > 600000UL && !timingActive(nowMs)) { buzzPlay(PAT_LOWBAT, 3, false); battLowBeepMs = nowMs; }
+  if (low && !battLow) { buzzPlay(PAT_LOWBAT, 5, false); battLowBeepMs = nowMs; }
+  else if (low && (nowMs - battLowBeepMs) > 600000UL && !timingActive(nowMs)) { buzzPlay(PAT_LOWBAT, 5, false); battLowBeepMs = nowMs; }
   if (low != battLow) lastInfoFlags = 0xFF;
   battLow = low;
 }
 
 // ===================== g2: buzzer (rev 3) ==================================
-// LEDC PWM at the step's frequency, 50% duty (ledcWriteTone). The part is a passive
-// magnetic buzzer or a small speaker, so it is never driven with a DC level.
+// LEDC PWM at BUZZER_HZ, 50% duty (ledcWriteTone). The part is a passive buzzer: a DC
+// level would only click and heat the coil, so the pin is never held high.
 void buzzPlay(const Tone* steps, uint8_t n, bool force) {
   if (hwRev < 3) return;
   if (!force && !xp.buzzerEnable) return;
@@ -1797,7 +1800,7 @@ void startSignalBegin(uint16_t minMs, uint16_t maxMs) {
 void startSignalService(unsigned long nowMs) {
   if (!ssPending || (long)(nowMs - ssGoAtMs) < 0) return;
   ssPending = false;
-  ledcWriteTone(BUZZER_PIN_V3, 2700);
+  ledcWriteTone(BUZZER_PIN_V3, BUZZER_HZ);
   uint32_t goUs = sharedMicros();
   buzzToneOn = true; buzzToneEndMs = nowMs + SS_GO_MS;
   v2EmitLocalEvent(V2_BUZZER_FIRED, goUs, 0x01);  // flags bit0: start-signal go
@@ -2045,7 +2048,7 @@ bool testCommand(const char* c, unsigned long nowMs) {
   if (watch) { watchEndMs = nowMs + 30000; if (watchEndMs == 0) watchEndMs = 1; }
   if (buzz && needRev3()) {                    // sounds even with beeps turned off
     buzzPlay(PAT_TEST, 5, true);
-    Serial.println("BUZZ playing 2000, 2700, 3200 Hz. PASS if you hear three rising tones");
+    Serial.println("BUZZ playing 2000 Hz. PASS if you hear three equal, clean beeps");
   }
   if (oled && testOled()) {
     markActivity();
@@ -2214,7 +2217,7 @@ void setup() {
   if (hwRev >= 3) {
     // rev 3: GPIO25 is unconnected and is never driven. The buzzer MOSFET's gate
     // has an external pulldown, so it is off until LEDC takes the pin.
-    ledcAttach(BUZZER_PIN_V3, 2700, 10);
+    ledcAttach(BUZZER_PIN_V3, BUZZER_HZ, 10);
     ledcWriteTone(BUZZER_PIN_V3, 0);
     analogSetPinAttenuation(BATT_PIN_V3, ADC_11db);
   } else {

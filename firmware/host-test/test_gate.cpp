@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts tones"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -346,6 +346,32 @@ int main(int argc, char** argv) {
     check("and leaves the run armed at 250 Hz", A::appArmed && !UA.g.lunaLow && UA.g.lunaWrites == w);
     write(UA, {0x38, 0}); runTo(UA.g.t + 1 * S); disconnect(UA); power(UB); runTo(UA.g.t + 7 * S);
     expect("PEERS fails when the other gate is off", say(UA, "PEERS"), "PEERS FAIL: no other gate");
+  } else if (s == "tones") {           // passive 2000 Hz buzzer: one pitch, so the rhythm must tell sounds apart
+    pair(3); std::vector<std::pair<std::string, std::vector<int>>> heard; bool pitch = true, quiet = true;
+    auto take = [&](const char* name) {  // note lengths in ms, to the nearest 10
+      std::vector<int> on; double from = 0;
+      for (auto& t : UA.g.tones) { if (t.second && t.second != 2000) pitch = false;
+        if (from) on.push_back((int)((t.first - from) / 1e4 + 0.5) * 10); from = t.second ? t.first : 0; }
+      if (from || UA.g.toneHz) quiet = false;
+      printf("  %-12s", name); for (int d : on) printf(" %d", d); printf(" ms\n");
+      heard.push_back({name, on}); UA.g.tones.clear(); };
+    runTo(3 * S); take("power-on"); connect(UA); runTo(8 * S);
+    write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 1 * S); UA.g.tones.clear();
+    const char* names[] = {"armed", "finish", "error"};
+    for (uint8_t p = 1; p <= 3; p++) { write(UA, {0x39, 1, p}); runTo(UA.g.t + 1 * S); take(names[p - 1]); }
+    UA.g.battPinMv = 1700; for (int i = 0; i < 120 && UA.g.tones.empty(); i++) runTo(UA.g.t + 1 * S);
+    runTo(UA.g.t + 1 * S); take("low battery"); UA.g.battPinMv = 2000; runTo(UA.g.t + 60 * S); UA.g.tones.clear();
+    write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(UA.g.t + 4 * S);
+    double gap = UA.g.tones.size() == 4 ? (UA.g.tones[2].first - UA.g.tones[1].first) / 1000 : 0; take("set, go");
+    std::vector<int> sg = heard.back().second;
+    check("go is at least twice as long as set, and the pause is still the one asked for", sg.size() == 2 && sg[1] >= 2 * sg[0] && gap > 1490 && gap < 1520);
+    write(UA, {0x32, 1, 0xF4, 0x01, 0}); runTo(UA.g.t + 1 * S); take("fire 500 ms");
+    say(UA, "BUZZ", 2); take("BUZZ test");
+    bool some = true; for (auto& h : heard) if (h.second.empty()) some = false;
+    bool differ = heard[1].second.size() == 1 && heard[3].second.size() == 1 && heard[3].second[0] >= 4 * heard[1].second[0]
+          && heard[2].second.size() == 2 && heard[4].second.size() == 3;
+    check("every sound plays", some); check("and every tone is 2000 Hz", pitch); check("and every sound ends silent", quiet);
+    check("armed, finish, error and low battery have different rhythms", differ);
   } else if (s == "test-battery") {
     pair(2); runTo(6 * S); expect("a board still set to rev 2 says so", say(UA, "BATT"), "HWREV 3");
     UC.g.battPinMv = 1950; boot(UC, c, "C", 3, UA.g.t, 0, 3); runTo(UC.g.t + 1 * S);
