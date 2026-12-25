@@ -21,7 +21,7 @@ field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 |---|---|---|
 | `fix/gate-g1-a4` | `feature/video-stage3` | Firmware `gate-g1-a4`, the simulator, and `GATE-G1-A4.md`. No app changes |
 | `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 and a4 |
-| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b5`, the simulator, and every other document |
+| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b6`, the simulator, and every other document |
 
 ## This round
 
@@ -53,11 +53,11 @@ From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-
    - Time ordinary runs in every mode. Nothing else has changed.
 4. **The rest of steps 14–17** (outdoors, blocked gate, old app), before any App Store build.
 5. **New v3 boards:** `V3-BRING-UP.md`, once per board.
-6. **gate-g2-b5 bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
+6. **gate-g2-b6 bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
 
-## Since then: gate-g2-b5
+## Since then: gate-g2-b5 and b6
 Nothing is timed on a slow sensor any more. The app refuses to arm, says which gate, and offers Try again. B1 shows
-STARTING until both gates are at full speed. Flash b5 with the app from the same branch. Details: "Weak spots" in
+STARTING until both gates are at full speed. b6 plays every buzzer tone at 2000 Hz. Flash b6 with the app from the same branch. Details: "Weak spots" in
 `BUG-AUDIT.md`.
 
 ## What I need you to decide

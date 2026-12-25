@@ -1,6 +1,6 @@
 # Gate v3 (gate-g2): bench test checklist
 
-Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b5` (not to be confused with the field build `gate-g1-a3`). Firmware and app: branch `fix/gate-v3-audit`.
+Firmware: `firmware/gate-g2/gate-g2.ino`, FW_BUILD `gate-g2-b6` (not to be confused with the field build `gate-g1-a3`). Firmware and app: branch `fix/gate-v3-audit`.
 New v3 board? Do `V3-BRING-UP.md` first.
 None of this has run on hardware yet. Every line is something to observe, not something known.
 
@@ -8,8 +8,8 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 
 ## 0. Flashing and provisioning
 - [ ] Arduino IDE: Tools > Partition Scheme > **Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)**, and Tools > Erase All Flash Before Sketch Upload > **Disabled**. (The sketch will not compile on any other scheme.)
-- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b5 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
-- [ ] The boot line reads `[boot] EqualSplit gate-g2-b5 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
+- [ ] Flash a unit that already has `HWREV 3` and a changed setting (e.g. beeps off) from an earlier g2 build on the old partition table: after flashing gate-g2-b6 on Minimal SPIFFS, `HWREV?` still says 3 and the setting is kept.
+- [ ] The boot line reads `[boot] EqualSplit gate-g2-b6 ...`, and a unit that was never provisioned shows `[boot] hw rev 2 (NVS)`.
 - [ ] On each **v3** board: `HWREV 3` prints "saved — rebooting", and the boot line then shows `hw rev 3`. It survives a power cycle.
 - [ ] Restore defaults (from the Lab, or B1 held at boot) does **not** change `HWREV?`.
 - [ ] At boot: `[luna] power saving off confirmed` and `[luna] 250 Hz confirmed`. If either says NOT confirmed, note the unit.
@@ -27,12 +27,12 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 - [ ] Time it from the last button press with a stopwatch: dim at 60 s, off at 5 min.
 
 ## 2. v3 board (hw rev 3)
-- [ ] Power-on chirp.
+- [ ] Power-on chirp: two quick beeps.
 - [ ] Battery: `LOOPSTAT batt_mv` is within about 50 mV of a meter on the cell, and `batt_pct` is plausible. Calibrate the table in `battPercentFromMv()` against a full discharge.
-- [ ] Low battery: below 3.50 V you get `low=1`, a low-battery beep, `!` on the OLED, and an orange "low" in the app. It clears above 3.60 V.
-- [ ] Buzzer: an armed beep on B1 arm, a finish beep on a result, an error beep on a timeout. Is it loud enough outdoors? Try both the buzzer and the speaker.
+- [ ] Low battery: below 3.50 V you get `low=1`, three beeps, `!` on the OLED, and an orange "low" in the app. It clears above 3.60 V.
+- [ ] Buzzer (passive, every tone 2000 Hz, so sounds differ by rhythm): one short beep on B1 arm, two on a result, one long on a timeout. Can you tell them apart, and is it loud enough outdoors?
 - [ ] Settings → Gates → Beeps off silences the feedback beeps; turning it back on restores them. The setting survives a power cycle.
-- [ ] Start signal (Settings → Gates → Start signal on, with a v3 start gate): "Start signal" → set beep → 1.5–3 s pause → go beep → run. It is saved as an ordinary Timer run under its drill, with a **buzzer start** tag in History and "buzzer start · includes reaction" in the athlete's run list.
+- [ ] Start signal (Settings → Gates → Start signal on, with a v3 start gate): "Start signal" → short set beep → 1.5–3 s pause → long go beep → run. It is saved as an ordinary Timer run under its drill, with a **buzzer start** tag in History and "buzzer start · includes reaction" in the athlete's run list.
 - [ ] Compensation: at 2 m the Settings note says 5.8 ms. Check a run's total against a reference time.
 - [ ] Cancel during "Set…" stops the go beep.
 
@@ -87,7 +87,7 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 
 ## Can't be verified without hardware
 - ADC accuracy and the % curve
-- Buzzer and speaker loudness and tone
+- Buzzer loudness and tone
 - Whether the TF-Luna's reply to the 0x35 command matches what the code expects (`ID 0x35` with the value echoed)
 - Wake time
 - Loop timing at 240 vs 80 MHz
@@ -107,4 +107,4 @@ The detection-distance slider and its outdoor tests are in `DETECTION-DISTANCE-T
 - [ ] Stand in the start gate's beam for 3 s on the Timer or Modes tab: "Something is in front of the start gate" appears under the gate header; step out and it clears. Same for the finish gate. It must never cancel or block a rep — arm and run through while it shows.
 - [ ] Same test with the gates in power saving (10 Hz).
 - [ ] An a3 gate in the pair: no live line for it, the slider still works, no warning for it.
-- [ ] Old app + gate-g2-b5: works as today (no preview is ever started).
+- [ ] Old app + gate-g2-b6: works as today (no preview is ever started).

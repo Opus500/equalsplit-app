@@ -1,6 +1,6 @@
 # v3 board bring-up test
 
-Do this once per new board, in order. Firmware: `gate-g2-b5` from `fix/gate-v3-audit`. The commands
+Do this once per new board, in order. Firmware: `gate-g2-b6` from `fix/gate-v3-audit`. The commands
 pass in the simulator but have not run on a real board. Pin numbers come from `gate-v3.kicad_pcb`.
 
 You need a multimeter, a 3.3 V USB serial adapter, a charged cell with its 5 V supply, a second
@@ -37,8 +37,8 @@ Switch off, fit the sensor, display and buzzer, and switch on again.
    Before Sketch Upload **Disabled**.
 3. Hold **Boot**, tap **Reset**, release Boot, then upload. Tap Reset when it finishes.
 4. Serial Monitor: **115200**, line ending **Newline**. Without Newline no command gets an answer.
-5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b5 ...`
-6. Send `HWREV 3`. It restarts. Pass: `[boot] hw rev 3 (NVS)` and a three-part chirp.
+5. Tap Reset. Pass: `[boot] EqualSplit gate-g2-b6 ...`
+6. Send `HWREV 3`. It restarts. Pass: `[boot] hw rev 3 (NVS)` and two quick beeps.
 
 ## 4. Run the tests
 Commands work in capitals or lower case. They answer BUSY while a run is armed or an old app is
@@ -49,7 +49,7 @@ connected. Start with `TEST`, which checks everything it can without you.
 | `TEST` | Battery, sensor, display, buttons at rest, other gate | `TEST: ALL PASS`. With no second gate on, only PEERS fails |
 | `BATT` | Reads the cell | `pin_mv` is half the cell, within 5%. 3.90 V reads 1850–2050 |
 | `BATTCAL 3987` | Saves a calibration. Use your meter's reading in millivolts | `PASS`, `cal` between 0.900 and 1.100 |
-| `BUZZ` | Three rising tones | You hear all three, clean, then silence |
+| `BUZZ` | Three equal beeps at 2000 Hz | You hear all three, clean, then silence |
 | `LUNA` | Sensor speed and last reading | 240–260 frames/s, or 8–12 when idle; `bad/s` 0 or close to it |
 | `WATCH` | Live distance for 30 s | See section 6 |
 | `OLED` | Lights every pixel for 3 s | No dark lines or dots |

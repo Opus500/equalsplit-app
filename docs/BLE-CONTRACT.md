@@ -621,7 +621,7 @@ at flashing over USB serial: `HWREV 3` (saves and reboots), read with `HWREV?`. 
 (it floats on v2). Rev 2 never touches GPIO13 or GPIO34; rev 3 never touches GPIO25.
 
 **Rev 3 pins (§15 amended for v3):** buzzer **GPIO13** (active HIGH, low-side MOSFET, external
-pulldown; driven only by LEDC PWM, never DC); battery sense **GPIO34** (ADC1, 220k/220k + 100 nF,
+pulldown; a passive buzzer, driven only by LEDC PWM at 2000 Hz, never DC); battery sense **GPIO34** (ADC1, 220k/220k + 100 nF,
 pin = cell / 2). GPIO25 is unconnected on v3. There is no charge-detect signal.
 
 **`STATUS_REPLY` (0x41) tail**, 11 bytes total on g2:
@@ -696,6 +696,10 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b6: every tone is 2000 Hz.** No new frames. Sounds differ by rhythm: armed one short, finish two,
+low battery three, error one long; "set" is 100 ms (was 250) and "go" 300 ms. The random wait still starts
+when "set" ends.
 
 **gate-g2-b5: never armed on a slow sensor.** No new frames.
 - `GATE_INFO` `[10]` **bit1 `TIMING`**: this gate knows a run is armed or running, here or on a partner, so its
