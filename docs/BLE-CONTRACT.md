@@ -228,7 +228,7 @@ is meaningless forever, since firmware is frozen. Default recommendation: implem
 | `0x0006` | `HEARTBEAT_MS` | ms | `1000` | reserved | election/keepalive cadence |
 | `0x0007` | `TIMESYNC_PING_MS` | ms | `1000` | reserved | follower `TIME_SYNC` ping cadence |
 | `0x0008` | `EVENT_REBROADCAST_N` | count | `2` | **wired (F2)** | times each **event** frame (`0x01–0x0F` only) is sent, **spaced ~5–10 ms**; loss mitigation for a dropped standalone finish frame (§12.1.2); clamp `1…5` |
-| `0x0009` | `SET_NUMBER` | 1–3 | `1` | **wired (g1)** | radio set → channel `{1→ch1, 2→ch6, 3→ch11}` (`docs/SETS-G1.md`). **Always persisted** — the `persist` flag is ignored for this param, since the value only takes effect at the **next boot** (reboot-to-apply). Clamp `1…3` on write **and** NVS load |
+| `0x0009` | `SET_NUMBER` | 1–3; 1–8 from g1-a5 / g2-b7 | `1` | **wired (g1)** | radio set → channel `{1→ch1, 2→ch6, 3→ch11}`, then in turn again from Set 4 (`docs/SETS-G1.md`, `docs/MORE-SETS.md`). **Always persisted** — the `persist` flag is ignored for this param, since the value only takes effect at the **next boot** (reboot-to-apply). Clamp `1…3` on write **and** NVS load; from g1-a5 / g2-b7 an out-of-range write is **refused**. Do not send above 3 unless `HEARTBEAT [8]` allows it: older gates turn it into Set 3 |
 | `0x000A–0x00FF` | *reserved* | — | — | — | future sensor / link constants |
 | `0x0100–0xFFFF` | *reserved* | — | — | — | future / app-experimental |
 
@@ -292,8 +292,8 @@ reply instead of the Status characteristic.
 [5] queue_depth
 [6] fw_ver
 [7] caps            bit0 has_display, bit1 has_buttons, bit2 buzzer_wired, bit3 time_synced,
-                    bits4-6 set_number (g1+: ACTIVE set 1-3; 0 = firmware without sets, i.e.
-                    f2-FROZEN), bit7 reboot_pending (persisted SET_NUMBER ≠ active set)
+                    bits4-6 LOW 3 BITS of the active set (g1+; 0 = Set 8, or firmware
+                    without sets, i.e. f2-FROZEN; HEARTBEAT [7] has the whole number), bit7 reboot_pending (persisted SET_NUMBER ≠ active set)
 ```
 
 ---
@@ -303,7 +303,8 @@ reply instead of the Status characteristic.
 **`HEARTBEAT` (`0x20`)** — gate → broadcast; bridge relays to app (same-set only, g1-a2+):
 ```
 f2:   [0] 0x20   [1..6] sender MAC (6)                          (7 bytes)
-g1+:  [0] 0x20   [1..6] sender MAC (6)   [7] set_number (1-3)   (8 bytes)
+g1+:  [0] 0x20   [1..6] sender MAC (6)   [7] set_number         (8 bytes)
+g1-a5, g2-b7:  the same, then  [8] highest set_number accepted  (9 bytes; absent = 3)
 ```
 A 7-byte heartbeat (f2-FROZEN) is read as **implicit Set 1**. HEARTBEAT is a **link frame** —
 its payload is firmware-internal and may evolve (same rule as TIME_SYNC, §5); this byte is the
