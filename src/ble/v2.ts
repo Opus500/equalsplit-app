@@ -8,6 +8,7 @@
 // type bytes are disjoint), so the two pipelines never collide. Behind a dev
 // flag the app runs this alongside v1 to compare the two splits live (§14).
 
+import { OLD_MAX_SET } from './sets';
 import { sdiff32 } from './clockSync';
 import { base64ToBytes } from './base64';
 import {
@@ -52,7 +53,8 @@ export type V2Caps = {
   hasButtons: boolean;
   buzzerWired: boolean;
   timeSynced: boolean;
-  /** g1+: ACTIVE radio set 1–3; 0 = firmware without sets (f2-FROZEN). */
+  /** g1+: the LOW 3 BITS of the active set (see wholeSet in ./sets); 0 = Set 8, or
+   *  firmware without sets (f2-FROZEN). */
   setNumber: number;
   /** g1+: persisted SET_NUMBER differs from the active set — reboot to apply. */
   rebootPending: boolean;
@@ -92,7 +94,7 @@ export type V2Frame =
   | { kind: 'beam'; edge: 'break' | 'clear'; gateId: number; micros: number; flags: number }
   | { kind: 'buzzer'; gateId: number; micros: number; flags: number }
   | { kind: 'button'; gateId: number; micros: number; flags: number }
-  | { kind: 'heartbeat'; mac: string; setNumber: number | null }
+  | { kind: 'heartbeat'; mac: string; setNumber: number | null; maxSet: number }
   | { kind: 'pingReply'; appMicros: number; gateMicros: number }
   | {
       kind: 'status';
@@ -146,7 +148,13 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
     case V2Link.Heartbeat:
       if (b.length < 7) return null;
       // g1-a2+ heartbeats carry the sender's set in [7] (§10); 7-byte = f2/pre-sets.
-      return { kind: 'heartbeat', mac: macHex(b, 1), setNumber: b.length >= 8 ? b[7] : null };
+      // [8] = the highest set this build accepts (g1-a5, g2-b7).
+      return {
+        kind: 'heartbeat',
+        mac: macHex(b, 1),
+        setNumber: b.length >= 8 ? b[7] : null,
+        maxSet: b.length >= 9 ? b[8] : OLD_MAX_SET,
+      };
     case V2Reply.PingReply:
       if (b.length < 9) return null;
       return { kind: 'pingReply', appMicros: u32(b, 1), gateMicros: u32(b, 5) };
@@ -197,7 +205,7 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
 }
 
 /** g1-a3 advertises the ACTIVE set in the SCAN-RESPONSE manufacturer data:
- *  company id 0xFFFF (LE) + one byte = set (1..3) — i.e. the raw field is
+ *  company id 0xFFFF (LE) + one byte = set — i.e. the raw field is
  *  `FF FF 0N` (SETS-G1 §6a). Reads it from a ble-plx `Device.manufacturerData`
  *  (base64) DURING a scan, so a phone can be steered to the right set BEFORE
  *  connecting. Returns null for a non-g1-a3 gate, an unreadable field, or a
@@ -214,7 +222,7 @@ export function parseAdvSet(manufacturerDataB64: string | null | undefined): num
   if (bytes.length < 3) return null;
   if (bytes[0] !== 0xff || bytes[1] !== 0xff) return null; // company id 0xFFFF LE
   const set = bytes[2];
-  return set >= 1 && set <= 3 ? set : null;
+  return set >= 1 ? set : null; // any number: a later gate may have more sets than this app knows
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +270,7 @@ export function buildSetParam(
 
 /** param_id: detection distance in cm (a3+; firmware clamps 10–800, default 100). */
 export const PARAM_THRESHOLD_CM = 0x0003;
-/** param_id: radio set 1–3 → ch1/6/11 (g1, always-persist, reboot-to-apply). */
+/** param_id: radio set (g1, always-persist, reboot-to-apply). Above 3: check gatesTooOld first. */
 export const PARAM_SET_NUMBER = 0x0009;
 /** param_id 0: restore ALL params to defaults, clearing NVS (Set 1 on next boot). */
 export const PARAM_RESTORE_DEFAULTS = 0x0000;

@@ -83,6 +83,7 @@ import {
 import { runBringUp as bringUpSession } from './bringup';
 import { sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
+import { gatesTooOld, OLD_MAX_SET, wholeSet } from './sets';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
 import type { LastResult } from './events';
@@ -110,7 +111,7 @@ export type GateView = {
   hasDisplay: boolean;
   timeSynced: boolean;
   thresholdCm: number;
-  /** g1+: active radio set (1–3); 0 = f2 firmware without sets. */
+  /** g1+: active radio set; 0 = f2 firmware without sets. */
   setNumber: number;
   /** g1+: a persisted set change awaits a power cycle. */
   rebootPending: boolean;
@@ -309,6 +310,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   // Live mirrors (refs) so the async bring-up reads current values, not stale.
   const discoveredRef = useRef<Record<string, number>>({}); // mac -> lastSeenMs
   const hbSetRef = useRef<Record<string, number | null>>({}); // mac -> heartbeat set tag (g1-a2+)
+  const hbMaxRef = useRef<Record<string, number>>({}); // mac -> highest set it accepts
   const statusesRef = useRef<Record<number, StatusView>>({}); // gate_id -> status
   const idToMacRef = useRef<Record<number, string>>({}); // our assignment map
   const anchorRef = useRef<ClockAnchor | null>(null);
@@ -345,6 +347,13 @@ export function V2Provider({ children }: { children: ReactNode }) {
     setLog((prev) => [`${t}  ${msg}`, ...prev].slice(0, 200));
   }, []);
 
+  // The set a status is about, whole. A gate without an id yet has no MAC here; every
+  // heartbeat the bridge passes on is from its own set, so any of them will do.
+  const statusSet = useCallback((s: StatusView): number => {
+    const hb = hbSetRef.current;
+    return wholeSet(s.setNumber, hb[idToMacRef.current[s.gateId]] ?? Object.values(hb)[0]);
+  }, []);
+
   const rebuildGates = useCallback(() => {
     const byId = idToMacRef.current;
     const st = statusesRef.current;
@@ -362,7 +371,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         hasDisplay: s?.hasDisplay ?? false,
         timeSynced: s?.timeSynced ?? false,
         thresholdCm: s?.thresholdCm ?? 0,
-        setNumber: s?.setNumber ?? hbSetRef.current[mac] ?? 0,
+        setNumber: s ? statusSet(s) : hbSetRef.current[mac] ?? 0,
         rebootPending: s?.rebootPending ?? false,
         lost: watchRef.current.lostIds().includes(id),
       });
@@ -379,7 +388,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     }
     out.sort((a, b) => (a.id ?? 99) - (b.id ?? 99));
     setGates(out);
-  }, []);
+  }, [statusSet]);
 
   // ---- event stream (only while active) --------------------------------
   useEffect(() => {
@@ -542,6 +551,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
           if (discoveredRef.current[f.mac] === undefined) pushLog(`discovered ${f.mac}`);
           discoveredRef.current[f.mac] = atMs;
           hbSetRef.current[f.mac] = f.setNumber; // g1-a2 heartbeats claim their set
+          hbMaxRef.current[f.mac] = f.maxSet;
           rebuildGates();
           break;
         case 'status': {
@@ -805,6 +815,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         if (cut) setDroppedRep({ kind: cut, at: Date.now() });
         discoveredRef.current = {};
         hbSetRef.current = {};
+        hbMaxRef.current = {};
         statusesRef.current = {};
         idToMacRef.current = {};
         anchorRef.current = null;
@@ -1107,13 +1118,28 @@ export function V2Provider({ children }: { children: ReactNode }) {
       // many gates actually reply (>=1). This is the phone path that rescues a
       // bare gate (no buttons, no display) — see SETS-G1 §4.
       const expected = phase === 'ready' ? 2 : 1;
+      // Older firmware turns "Set 4" into Set 3 and then acks it, so every gate that
+      // could hear the command is checked first. Outside a ready session the second
+      // gate may not have been heard yet: heartbeats come at most 5 s apart.
+      if (n > OLD_MAX_SET) {
+        if (phase !== 'ready') {
+          pushLog(`set → ${n}: checking which gates are here…`);
+          await delay(5500);
+        }
+        const heard = Object.fromEntries(liveMacs().map((m) => [m, hbMaxRef.current[m] ?? OLD_MAX_SET]));
+        const old = gatesTooOld(n, heard);
+        if (old.length || !Object.keys(heard).length) {
+          pushLog(old.length ? `Set ${n} NOT sent: ${old.join(', ')} needs newer firmware (Set ${heard[old[0]]} is its highest)` : `Set ${n} NOT sent: no gate heard — retry`);
+          return;
+        }
+      }
       pushLog(`set → ${n}: writing (persist, all gates)…`);
       try {
         await sendFrame(buildSetParam(GATE_ID_ALL, PARAM_SET_NUMBER, n, true));
         await delay(300); // relay + NVS commit
         statusesRef.current = {};
         await sendFrame(buildGetStatus(GATE_ID_ALL));
-        const acked = (s: StatusView) => (s.setNumber === n ? !s.rebootPending : s.rebootPending);
+        const acked = (s: StatusView) => (statusSet(s) === n ? !s.rebootPending : s.rebootPending);
         const ok = await waitFor(() => {
           const sts = Object.values(statusesRef.current);
           return sts.length >= expected && sts.every(acked);
@@ -1126,7 +1152,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         pushLog(`set change failed: ${String(e)}`);
       }
     },
-    [phase, sendFrame, waitFor, pushLog, rebuildGates],
+    [phase, sendFrame, waitFor, pushLog, rebuildGates, statusSet, liveMacs],
   );
 
   // Recovery: restore ALL params to defaults on every reachable gate — NVS
