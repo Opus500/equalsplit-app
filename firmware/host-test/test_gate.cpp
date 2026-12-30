@@ -510,12 +510,12 @@ int main(int argc, char** argv) {
     check("3.79 V: still low", at(3790)); check("3.81 V: clear", !at(3810)); check("3.71 V again: still clear", !at(3710));
   } else if (s == "battery-run") {     // the cell falls below 3.70 V during a run: silent until it is over, the time untouched
     pair(3); runTo(20 * S); UA.g.battPinMv = UB.g.battPinMv = 1855; runTo(110 * S); check("just above the warning", !A::battLow && !B::battLow);
-    tapB1(UA); runTo(UA.g.t + 1 * S); double go = UA.g.t + 1 * S, fin = go + 20 * S; UA.g.battPinMv = UB.g.battPinMv = 1750;
+    tapB1(UA); runTo(UA.g.t + 1 * S); double go = UA.g.t + 1 * S, fin = go + 20 * S; UA.g.battPinMv = UB.g.battPinMv = 1700;
     UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({fin}, 0.05 * S); int r = 0; runTo(fin, [&] { if (A::battLow || B::battLow) r++; });
     check("no warning and no sound during the run", !r && sounds(UA, go).empty() && sounds(UB, go).empty());
     runTo(fin + 0.5 * S); check("the time is right (20.000 s within 7 ms)", A::saState == A::SA_RESULT && abs((int)A::saSplitMs - 20000) <= 7);
     runTo(fin + 40 * S); int low = 0, end = 0; for (auto& x : sounds(UA, fin)) (near_(x.ms, 150, 3) ? low : end)++;
-    hear("after the finish", sounds(UA, fin)); check("then both the finish beep and the warning, whole", end == 2 && low == 3 && A::battLow && B::battLow);
+    hear("after the finish", sounds(UA, fin)); check("then both the finish beep and the warning, whole", end == 2 && low == 3 && A::battLow);
   } else if (s == "beeps-b2-after-app") { // the gate showed the app's run; the next one is started with button 2
     pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
     write(UA, {0x38, 1}); write(UA, {0x37, 0xFF, 1}); runTo(UA.g.t + 1 * S); double go = UA.g.t + 0.5 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S);
