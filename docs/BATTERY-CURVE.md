@@ -1,6 +1,6 @@
 # Battery percent curve
 
-Build `gate-g2-b10-battcurve`. The table is in `battPercentFromMv()` in `firmware/gate-g2/gate-g2.ino`.
+Since build `gate-g2-b10-battcurve`. The table is in `battPercentFromMv()` in `firmware/gate-g2/gate-g2.ino`.
 
 ![Old and new curve against an even fall](battery-curve-b10.png)
 
@@ -36,5 +36,6 @@ Data, as minute:gate 1,gate 2, in percent on the old curve:
 Limits: one run on two gates. Another cell, an older cell, the cold, or a heavier load will move it. The old
 table could not show anything below 3300 mV, so neither can this fit.
 
-The low battery warning is still 3.50 V (off at 3.60 V). In this data it came about 9 minutes before gate 1 died
-and 7 to 11 minutes before gate 2 died, which is about 4% on the new curve.
+From build `gate-g2-b11-lowbatt` the low battery warning comes on below 3.70 V (about 8%) and clears at 3.80 V
+(about 19%). In this data that is about 20 minutes before each gate died. It was 3.50 V before, which gave about
+9 minutes on gate 1 and 7 to 11 on gate 2.

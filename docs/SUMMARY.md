@@ -21,7 +21,7 @@ field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 |---|---|---|
 | `fix/gate-g1-a4` | `feature/video-stage3` | Firmware `gate-g1-a4`, the simulator, and `GATE-G1-A4.md`. No app changes |
 | `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 and a4 |
-| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b10-battcurve`, the simulator, and every other document |
+| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b11-lowbatt`, the simulator, and every other document |
 
 ## This round
 
@@ -53,7 +53,7 @@ From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-
    - Time ordinary runs in every mode. Nothing else has changed.
 4. **The rest of steps 14–17** (outdoors, blocked gate, old app), before any App Store build.
 5. **New v3 boards:** `V3-BRING-UP.md`, once per board.
-6. **gate-g2-b10-battcurve bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
+6. **gate-g2-b11-lowbatt bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
 
 ## Since then: gate-g2-b5 to b8
 Nothing is timed on a slow sensor any more. The app refuses to arm, says which gate, and offers Try again. B1 shows
