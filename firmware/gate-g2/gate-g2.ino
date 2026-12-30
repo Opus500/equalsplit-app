@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b8-beepset (b7 + finish on both gates, app-set beeps)"
+#define FW_BUILD "gate-g2-b9-battery (b8 + battery icons, OLED list never overlaps)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -321,6 +321,7 @@ uint16_t battMv = 0;               // published cell mV, 0 = no reading yet
 uint8_t  battPct = 0xFF;           // published %, 0xFF = not sensed
 bool     battLow = false;
 unsigned long battLowBeepMs = 0;
+struct BattShown { uint8_t pct; bool low; };   // what the display shows; pct 0xFF = nothing
 
 // ===================== g2: buzzer (rev 3) ==================================
 // Eight sounds. The app sets each one's pitch, length and count, and the gate keeps them.
@@ -439,7 +440,7 @@ unsigned long saShownMs = 0;      // transient RESULT/TIMEOUT display start
 unsigned long saBtnLockMs = 0;    // B1 post-action lockout (restores v1's 500ms feel)
 unsigned long v2B2PressMs = 0;    // when B2 was pressed (for the Mode-2 hold detect)
 unsigned long lastDisplayUpdate = 0;
-char lastRender[28] = "";
+char lastRender[32] = "";
 const uint8_t OLED_STEPS = 16;             // 8 rows x 2 halves
 uint8_t oledStep = OLED_STEPS;             // next piece to send; OLED_STEPS = nothing pending
 const unsigned long SA_BTN_LOCK_MS = 500;          // v1 idle-lockout value
@@ -1433,18 +1434,51 @@ void saService(unsigned long now) {
   }
   // SA_M2_HOLD is left via the B2 release edge (or a B1 cancel) in v2ServiceButtons.
 }
+// ---- battery icons, on the ready screen only ----
+// This gate's always sits bottom left and the other gate's bottom right, each drawn only if
+// that gate reports a battery. Rows 54-63 are theirs; the run list stops above them.
+const int BATT_TOP = 54;
+BattShown battMine = { 0xFF, false }, battOther = { 0xFF, false };
+uint8_t battBars(uint8_t pct) { return pct > 75 ? 4 : pct > 50 ? 3 : pct > 25 ? 2 : 1; }
+// Held still while anything is timing, so a battery change never costs a redraw in a run.
+void battShownUpdate(unsigned long nowMs) {
+  if (timingActive(nowMs)) return;
+  battMine.pct = hwRev >= 3 ? battPct : 0xFF; battMine.low = battLow;
+  battOther = { 0xFF, false };
+  for (int i = 0; i < PEER_SLOTS; i++)
+    if (peerInfoMs[i] && ageMs(nowMs, peerInfoMs[i]) < PEER_INFO_FRESH_MS && peerInfoPct[i] != 0xFF) {
+      battOther.pct = peerInfoPct[i] > 100 ? 100 : peerInfoPct[i];
+      battOther.low = peerInfoFlags[i] & GI_LOW_BATT;
+      break;
+    }
+}
+// Low is white-on-black turned inside out, with "!" for "%", so it shows at a glance.
+void battDraw(int x, int w, int iconX, const char* label, uint8_t pct, bool low) {
+  if (pct == 0xFF) return;
+  if (low) { u8g2.drawBox(x, BATT_TOP, w, 10); u8g2.setDrawColor(0); }
+  char b[8]; snprintf(b, sizeof(b), "%u%s", (unsigned)pct, low ? "!" : "%");
+  u8g2.setFont(u8g2_font_5x7_tr);
+  u8g2.drawStr(x + 1, 62, label);
+  u8g2.drawFrame(iconX, 55, 15, 8); u8g2.drawVLine(iconX + 15, 57, 4);
+  for (int i = 0; i < battBars(pct); i++) u8g2.drawBox(iconX + 2 + i * 3, 57, 2, 4);
+  u8g2.drawStr(iconX + 18, 62, b);
+  u8g2.setDrawColor(1);
+  u8g2.setFont(u8g2_font_ncenB08_tr);
+}
 void saRender() {
   // redraw key: state + a value (running bucket / result / recent count) so the
   // OLED isn't thrashed. Typography/positions are lifted from gate1_ble b8.
-  char key[28];
+  char key[32];
   uint8_t slow = 0;                                             // SA_STARTING: who is late
   uint8_t others = otherGateCount(millis());                    // g1: live gate count
   bool    pend   = (params.setNumber != bootedSetNumber);       // g1: reboot pending
   switch (saState) {
     case SA_NO_GATE: strcpy(key, "nogate"); break;
     case SA_SYNCING: strcpy(key, "sync"); break;
-    case SA_READY:   snprintf(key, sizeof(key), "rdy%u_%u_%u_%u", (unsigned)recentCount,
-                              (unsigned)others, pend ? 1u : 0u, (unsigned)(battPct / 5)); break;
+    case SA_READY:   battShownUpdate(millis());
+                     snprintf(key, sizeof(key), "rdy%u_%u_%u_%u%c%u%c", (unsigned)recentCount,
+                              (unsigned)others, pend ? 1u : 0u, (unsigned)battMine.pct, battMine.low ? '!' : '_',
+                              (unsigned)battOther.pct, battOther.low ? '!' : '_'); break;
     case SA_STARTING: slow = ageMs(millis(), saShownMs) < 3000 ? 0 : saSlowSensors(millis(), true);
                       snprintf(key, sizeof(key), "start%u", (unsigned)slow); break;
     case SA_ARMED:   strcpy(key, "armed"); break;
@@ -1492,28 +1526,25 @@ void saRender() {
                 (others + 1) != 2 ? "!" : " ");
       u8g2.drawStr(0, 10, b);
       u8g2.drawHLine(0, 13, 128);
-      int y = 25, shown = 0;
-      for (int i = 0; i < RECENT_MAX && i < (int)recentCount && shown < 3; i++, shown++) {
+      // The newest runs, up to three, and only those that fit whole above the batteries
+      // (or above the bottom edge when there are none). A Mode 2 run takes two lines.
+      bool batt = battMine.pct != 0xFF || battOther.pct != 0xFF;
+      int bottom = batt ? BATT_TOP - 2 : 63;                    // lowest baseline a run may use
+      bool anyM2 = false;
+      for (int i = 0; i < 3 && i < (int)recentCount; i++) anyM2 |= recent[i].isM2;
+      int m1Step = 13, m2Step = 11, y = 25;
+      if (batt && anyM2) { m1Step = m2Step = 9; y = 23; }       // closer together, so two Mode 2 runs fit
+      for (int i = 0; i < 3 && i < (int)recentCount; i++) {
         RunRec& r = recent[i];
         int idx = (int)recentCount - i;
-        if (!r.isM2) { sprintf(b, "%d: %.3fs  M1", idx, r.totalMs / 1000.0); u8g2.drawStr(0, y, b); y += 13; }
-        else { sprintf(b, "%d: Tot:%.3fs M2", idx, r.totalMs / 1000.0); u8g2.drawStr(0, y, b); y += 11;
-               sprintf(b, "   S1:%.2f S2:%.2f", r.s1Ms / 1000.0, r.s2Ms / 1000.0); u8g2.drawStr(0, y, b); y += 11; }
+        if (y + (r.isM2 ? m2Step : 0) > bottom) break;
+        if (!r.isM2) { sprintf(b, "%d: %.3fs  M1", idx, r.totalMs / 1000.0); u8g2.drawStr(0, y, b); y += m1Step; }
+        else { sprintf(b, "%d: Tot:%.3fs M2", idx, r.totalMs / 1000.0); u8g2.drawStr(0, y, b); y += m2Step;
+               sprintf(b, "   S1:%.2f S2:%.2f", r.s1Ms / 1000.0, r.s2Ms / 1000.0); u8g2.drawStr(0, y, b); y += m2Step; }
       }
       if (recentCount == 0) u8g2.drawStr(15, 38, "No runs yet.");
-      // g2: battery, this gate and its partner, only when there is one to show —
-      // a rev-2 pair draws exactly what a3 drew.
-      {
-        uint8_t partner = 0xFF;
-        for (int i = 0; i < PEER_SLOTS; i++)
-          if (peerInfoMs[i] && ageMs(millis(), peerInfoMs[i]) < PEER_INFO_FRESH_MS && peerInfoPct[i] != 0xFF) { partner = peerInfoPct[i]; break; }
-        if ((hwRev >= 3 && battPct != 0xFF) || partner != 0xFF) {
-          char bb[32] = "";
-          if (hwRev >= 3 && battPct != 0xFF) snprintf(bb, sizeof(bb), "Bat %u%%%s", (unsigned)battPct, battLow ? "!" : "");
-          if (partner != 0xFF) { size_t L = strlen(bb); snprintf(bb + L, sizeof(bb) - L, "%sG2 %u%%", L ? "  " : "", (unsigned)partner); }
-          u8g2.drawStr(0, 63, bb);
-        }
-      }
+      battDraw(0, 60, 22, "THIS", battMine.pct, battMine.low);
+      battDraw(61, 67, 89, "OTHER", battOther.pct, battOther.low);
       break;
     }
     case SA_STARTING:                             // normally ~0.1 s; past 3 s, say what is wrong
