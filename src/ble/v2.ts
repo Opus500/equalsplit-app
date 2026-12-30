@@ -546,6 +546,7 @@ export type SignalRun = {
   /** go -> finish, compensated, ms */
   totalMs: number;
   synced: boolean;
+  finishGateId: number;
 };
 
 export type SignalState = 'idle' | 'waiting' | 'running';
@@ -623,6 +624,7 @@ export class StartSignalEngine {
       split2Ms: g1 === null ? null : Math.max(0, Math.round(sdiff32(frame.micros, g1) / 1000)),
       totalMs,
       synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(this.finishGateId) ?? false),
+      finishGateId: this.finishGateId,
     };
     this.state = 'idle';
     this.gate1Us = null;

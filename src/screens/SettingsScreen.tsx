@@ -186,7 +186,8 @@ export default function SettingsScreen({
               />
             </View>
             <Text style={styles.note}>
-              A short beep when a run is armed and when it finishes, and a warning when a battery is
+              A quiet beep at power-on and when a run is armed, a long one when button 2 is
+              released, and two about a second after a time is saved. Also warns when a battery is
               low. Saved on the gates.
             </Text>
             {hasStartSignal ? (

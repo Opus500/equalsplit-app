@@ -26,7 +26,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
 import { isPlausibleSplit, type SignalRun, type V2Run } from '../ble/v2';
-import { BeepPattern, CAP2_START_SIGNAL, SOUND_MS_PER_M } from '../ble/v2constants';
+import { CAP2_START_SIGNAL, SOUND_MS_PER_M } from '../ble/v2constants';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
@@ -53,6 +53,7 @@ const fmt = (ms: number, dec: number) => (Math.max(0, ms) / 1000).toFixed(dec);
 
 export default function TimerScreen() {
   const v2 = useV2();
+  const { finishBeep } = v2;
   const gate = useGate();
 
   // Retain the v2 session while this screen is mounted (ref-counted with the Lab).
@@ -184,6 +185,7 @@ export default function TimerScreen() {
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
+        finishBeep(run.finishGateId);
         // Advance as soon as the run is COMMITTED. Discarding it calls
         // revertAdvance(), which puts this athlete back up — the cursor is not
         // held back waiting for the window to close.
@@ -204,7 +206,7 @@ export default function TimerScreen() {
             'write it down before running another.',
         );
       });
-  }, [v2.lastRun, roster]);
+  }, [v2.lastRun, roster, finishBeep]);
 
   // Start-signal run: the live clock starts when the go is reported (the final
   // time is the gates', from the go tone plus the sound-travel compensation).
@@ -262,7 +264,7 @@ export default function TimerScreen() {
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.totalMs, 3)}s ✓ (start signal)`);
-        v2.beep(BeepPattern.Finish);
+        finishBeep(run.finishGateId);
         roster.completeRun();
         pendingRef.current.offerRun({
           runId,
@@ -280,7 +282,7 @@ export default function TimerScreen() {
             'write it down before running another.',
         );
       });
-  }, [v2.lastSignalRun, v2, roster]);
+  }, [v2.lastSignalRun, roster, finishBeep]);
 
   // Keep awake while armed or running.
   useEffect(() => {

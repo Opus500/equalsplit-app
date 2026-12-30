@@ -106,7 +106,10 @@ export const BUZZER_FLAG_START_SIGNAL = 0x01;
 
 /** BEEP patterns. */
 export enum BeepPattern {
+  /** Drop a finish beep the gate is still waiting to play (gate-g2-b7). */
+  CancelFinish = 0,
   Armed = 1,
+  /** gate-g2-b7 plays it about 1 s after the crossing that gate last saw. */
   Finish = 2,
   Error = 3,
   Chirp = 4,

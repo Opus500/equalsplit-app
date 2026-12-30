@@ -65,6 +65,7 @@ const lockoutKey = (drillKey: string) => `drill_lockout_${drillKey}_ms`;
  */
 export default function DrillsScreen({ selectedKey, header }: { selectedKey?: string; header?: React.ReactNode } = {}) {
   const v2 = useV2();
+  const { finishBeep } = v2;
   const gate = useGate();
 
   // Retain the v2 session while mounted (ref-counted with Timer/Lab).
@@ -185,6 +186,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
+        finishBeep(run.finishGateId);
         // Advance only once the rep is COMMITTED (see TimerV2Screen).
         roster.completeRun();
         // Open the discard window on this rep. It stays open until the next one
@@ -205,7 +207,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
             'write it down before running another.',
         );
       });
-  }, [v2.lastDrillRun, roster]);
+  }, [v2.lastDrillRun, roster, finishBeep]);
 
   // Keep awake while a drill is armed/set/running.
   useEffect(() => {

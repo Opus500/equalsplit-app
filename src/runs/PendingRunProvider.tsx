@@ -57,6 +57,8 @@ export function PendingRunProvider({ children }: { children: ReactNode }) {
   // in a ref keeps this component's callbacks stable instead of churning.
   const revertRef = useRef(roster.revertAdvance);
   revertRef.current = roster.revertAdvance;
+  const cancelBeepRef = useRef(v2.cancelFinishBeep);
+  cancelBeepRef.current = v2.cancelFinishBeep;
 
   // Either engine counts: v1 uses GateProvider, v2/Drills use V2Provider, and the
   // OR means "some gate link is still up" without this file needing to know which
@@ -113,6 +115,7 @@ export function PendingRunProvider({ children }: { children: ReactNode }) {
   const discard = useCallback(async () => {
     const p = state.pending;
     if (!p) return;
+    cancelBeepRef.current(); // no "saved" beeps for a run that was thrown away
     // Close FIRST so a double-tap can't issue two deletes.
     setState((s) => (s.pending?.runId === p.runId ? { pending: null, lastReason: 'discarded' } : s));
     try {

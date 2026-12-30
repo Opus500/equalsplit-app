@@ -101,6 +101,8 @@ export type DrillRun = {
   lockoutMs: number;
   startAtMs: number;
   finishAtMs: number;
+  /** the gate whose crossing stopped the clock */
+  finishGateId: number;
 };
 
 /**
@@ -235,6 +237,7 @@ export class DrillEngine {
       lockoutMs: c.lockoutMs,
       startAtMs: this.startAtMs,
       finishAtMs,
+      finishGateId: c.countGateId,
     };
   }
 }

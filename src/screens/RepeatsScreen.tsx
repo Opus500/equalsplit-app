@@ -164,6 +164,7 @@ export default function RepeatsScreen({
     })
       .then((runId) => {
         setDbg(`saved ${fmt(rep.ms)}s ✓ (hand-started)`);
+        v2.finishBeep(rep.gateId);
         rosterRef.current.completeRun();
         pendingRef.current.offerRun({
           runId,

@@ -77,10 +77,12 @@ import {
 import {
   BATTERY_NOT_SENSED,
   GATE_ID_ALL,
+  CAP2_BUZZER,
   GI_BUZZER_ON,
   GI_LOW_BATT,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
+import { GateBeeps } from './gateBeeps';
 import { sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
@@ -231,8 +233,11 @@ export type V2ContextValue = {
   lastSignalRun: SignalRun | null;
   startSignal: (soundCompMs: number, minMs?: number, maxMs?: number) => void;
   cancelSignal: () => void;
-  /** Feedback beep on the start gate (rev 3; obeys the gate's buzzer setting). */
-  beep: (pattern: number) => void;
+  /** The run is SAVED: two beeps on the gate it finished at, about a second after the
+   *  crossing (rev 3; obeys the gate's buzzer setting; silent if a new rep has begun). */
+  finishBeep: (gateId: number) => void;
+  /** The run was discarded: drop its beep if the gate has not played it yet. */
+  cancelFinishBeep: () => void;
   /** Feedback beeps on/off on every gate, persisted on the gate. */
   setBuzzerEnabled: (on: boolean) => Promise<void>;
   /** Set one gate's detection distance (cm) and confirm it by reading the gate's
@@ -294,6 +299,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [restState, setRestState] = useState<RestRepState>('idle');
   const [lastRestRep, setLastRestRep] = useState<RestRep | null>(null);
   const [hw, setHw] = useState<Record<number, GateHw>>({});
+  const hwRef = useRef(hw);
+  hwRef.current = hw;
   const [signalState, setSignalState] = useState<SignalState>('idle');
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
   // When each g2 gate last reported on itself (perfNow), keyed by gate id.
@@ -949,6 +956,29 @@ export function V2Provider({ children }: { children: ReactNode }) {
     }
   }, [pushLog, sendFrame]);
 
+  // ---- g2: beeps for app-timed reps (gateBeeps.ts) ------------------------
+  // The gate beeps by itself only for its own B1/B2 runs. An app rep is the app's to
+  // announce: armed once an engine really is waiting, finished once the run is saved.
+  const beepsRef = useRef<GateBeeps | null>(null);
+  if (!beepsRef.current) {
+    beepsRef.current = new GateBeeps({
+      send: (gateId, pattern) => void sendFrame(buildBeep(gateId, pattern)).catch(() => {}),
+      hasBuzzer: (gateId) => ((hwRef.current[gateId]?.caps2 ?? 0) & CAP2_BUZZER) !== 0,
+      busy: () =>
+        armPendingRef.current ||
+        engineRef.current.state !== 'idle' ||
+        drillRef.current.state !== 'idle' ||
+        repeatRef.current.state !== 'idle' ||
+        restRef.current.state !== 'idle' ||
+        signalRef.current.state !== 'idle',
+      now: perfNow,
+      later: (fn, ms) => void setTimeout(fn, ms),
+    });
+  }
+  const beeps = beepsRef.current;
+  const finishBeep = useCallback((gateId: number) => beeps.finished(gateId), [beeps]);
+  const cancelFinishBeep = useCallback(() => beeps.cancelFinish(), [beeps]);
+
   // v2-only arm (Timer). No gate command needed — v2 gates emit edges always;
   // arming is purely the app-side engine waiting for the start-gate break.
   const arm = useCallback(async () => {
@@ -966,8 +996,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
     sendFrame(buildRunHint(GATE_ID_ALL, false))
       .then(() => sendFrame(buildRunHint(GATE_ID_ALL, true)))
       .catch(() => {});
+    beeps.armed(START_ID);
     pushLog('armed (v2, Mode 1)');
-  }, [pushLog, sendFrame, standDown]);
+  }, [pushLog, sendFrame, standDown, beeps]);
 
   // Lab/acceptance arm: also arm v1 (arm1) so the gate produces its result to
   // pair against, and enable the LastResult comparison for this run.
@@ -1014,9 +1045,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
       setDrillState(drillRef.current.state);
       setDrillRunning(null);
       setDrillProgress(null);
+      beeps.armed(config.startGateId);
       pushLog(`drill armed: ${config.label} (lockout ${config.lockoutMs}ms)`);
     },
-    [pushLog, standDown],
+    [pushLog, standDown, beeps],
   );
 
   const cancelDrill = useCallback(() => {
@@ -1040,12 +1072,13 @@ export function V2Provider({ children }: { children: ReactNode }) {
       setRepeatState(repeatRef.current.state);
       setRepeatIntervals([]);
       setRepeatDiag(repeatRef.current.diag);
+      beeps.armed(config.gateId);
       pushLog(
         `rep set armed: ${config.title} on gate ${config.gateId} (lockout ${config.lockoutMs}ms` +
           `${targetLaps ? `, target ${targetLaps}` : ''})`,
       );
     },
-    [pushLog, standDown],
+    [pushLog, standDown, beeps],
   );
 
   // --- repeats with rest: one tap, one crossing, one run --------------------
@@ -1204,8 +1237,6 @@ export function V2Provider({ children }: { children: ReactNode }) {
   // has not within 2.5 s, NOTHING is armed and the coach is told, with a way to retry. It
   // used to arm anyway and say so only in the log. A gate on older firmware never slows
   // its sensor, so it never holds a rep.
-  const hwRef = useRef(hw);
-  hwRef.current = hw;
   const armTokenRef = useRef(0);
   const armNeedRef = useRef<number[] | null>(null);
   const retryRef = useRef<(() => void) | null>(null);
@@ -1219,6 +1250,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     (need: number[] | null) => {
       const token = ++armTokenRef.current;
       armNeedRef.current = need;
+      beeps.cancelFinish(); // the last run's beep must not sound over this rep
       armSentRef.current = true;
       sendFrame(buildArm(true)).catch(() => {});
       const unproven = () => unprovenGates(hwRef.current, hwHeardRef.current, perfNow(), need);
@@ -1231,7 +1263,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
       };
       return { token, proven: unproven().length === 0, wait };
     },
-    [sendFrame],
+    [sendFrame, beeps],
   );
   const afterSensorsReady = useCallback(
     (fn: () => void, label: string, need: number[] | null = null) => {
@@ -1355,12 +1387,6 @@ export function V2Provider({ children }: { children: ReactNode }) {
     setSignalState('idle');
     sendFrame(buildStartSignal(START_ID, 0, 0)).catch(() => {});
   }, [sendFrame, cancelPendingArm]);
-  const beep = useCallback(
-    (pattern: number) => {
-      sendFrame(buildBeep(START_ID, pattern)).catch(() => {});
-    },
-    [sendFrame],
-  );
   const setBuzzerEnabled = useCallback(
     async (on: boolean) => {
       await sendFrame(buildSetParam(GATE_ID_ALL, PARAM_BUZZER_ENABLE, on ? 1 : 0, true));
@@ -1480,7 +1506,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     lastSignalRun,
     startSignal,
     cancelSignal,
-    beep,
+    finishBeep,
+    cancelFinishBeep,
     setBuzzerEnabled,
     setDetectionDistance,
     preview,
