@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -496,6 +496,14 @@ int main(int argc, char** argv) {
     UC.g.battPinMv = 20;   expect("sense wire off", say(UC, "BATT"), "FAIL: no cell voltage");
     UC.g.battPinMv = 2500; expect("5 V on the sense pin", say(UC, "BATT"), "FAIL: too high");
     UC.g.battPinMv = 1500; expect("flat cell", say(UC, "BATT"), "FAIL: cell flat");
+  } else if (s == "battery-curve") {   // the run-down of two gates (minute, mV), against time left
+    bool up = true; for (int mv = 3001; mv <= 4400; mv++) if (A::battPercentFromMv(mv) < A::battPercentFromMv(mv - 1)) up = false;
+    check("never falls as the voltage rises", up); check("0 at 3.30 V and below", !A::battPercentFromMv(3300) && !A::battPercentFromMv(0));
+    check("100 from 4.05 V up, not before", A::battPercentFromMv(4050) == 100 && A::battPercentFromMv(4200) == 100 && A::battPercentFromMv(4049) < 100);
+    std::vector<std::pair<int,int>> g1{{0,4090},{10,4050},{27,4030},{53,4010},{68,3990},{103,3970},{106,3950},{120,3930},{128,3910},{164,3875},{185,3841},{192,3825},{216,3776},{226,3761},{237,3715},{242,3617},{247,3530},{249,3440},{251,3320},{256,3300}},
+      g2{{0,4110},{4,4070},{27,4050},{41,4030},{53,4010},{68,3990},{103,3950},{120,3930},{128,3910},{164,3875},{185,3841},{192,3825},{216,3776},{226,3730},{227,3715},{237,3530},{238,3500},{242,3320},{247,3320}};
+    double worst = 0; for (auto* g : {&g1, &g2}) { double T = g == &g1 ? 257 : 249; for (auto& p : *g) worst = std::max(worst, std::fabs(A::battPercentFromMv(p.second) - 100 * (T - p.first) / T)); }
+    printf("  furthest from an even fall: %.1f points\n", worst); check("within 11 points of an even fall, all the way down, on both gates", worst <= 11);
   } else if (s == "test-luna") {       // each wiring fault gives its own message
     pair(3); runTo(6 * S); UA.g.lunaAlive = false; runTo(9 * S);
     expect("no power or no pin 3 wire", say(UA, "LUNA"), "FAIL: no data at all");

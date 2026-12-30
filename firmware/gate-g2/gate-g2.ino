@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b9-battery (b8 + battery icons, OLED list never overlaps)"
+#define FW_BUILD "gate-g2-b10-battcurve (b9 + battery percent from a real run-down)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -1827,14 +1827,17 @@ void lunaService(unsigned long nowMs) {
 }
 
 // ===================== g2: battery (rev 3) =================================
-// Li-ion curve from Louis's points (4.2 V = 100, 3.7 V ~ 45, 3.4 V ~ 5, 3.3 V = 0),
-// linear between. To be calibrated on the bench; the table is the only place to edit.
+// Time left, not charge: fitted to two gates run flat in 257 and 249 minutes, then averaged
+// (docs/BATTERY-CURVE.md), so it falls evenly under the gate's own load. Linear between
+// points. A full charge rests at about 4.08 V, so 4.05 V and up is 100. The low battery
+// warning goes by voltage (battService), not by this table.
 uint8_t battPercentFromMv(uint16_t mv) {
-  static const uint16_t MV[]  = { 3300, 3400, 3500, 3600, 3700, 3800, 3900, 4000, 4100, 4200 };
-  static const uint8_t  PCT[] = {    0,    5,   15,   28,   45,   58,   70,   80,   90,  100 };
+  static const uint16_t MV[]  = { 3300, 3320, 3400, 3500, 3600, 3700, 3750, 3800, 3850, 3900, 3950, 4000, 4050 };
+  static const uint8_t  PCT[] = {    0,    2,    3,    4,    6,    8,   11,   19,   29,   45,   58,   75,  100 };
+  const int N = sizeof(MV) / sizeof(MV[0]);
   if (mv <= MV[0]) return 0;
-  if (mv >= MV[9]) return 100;
-  for (int i = 1; i < 10; i++)
+  if (mv >= MV[N - 1]) return 100;
+  for (int i = 1; i < N; i++)
     if (mv < MV[i]) return (uint8_t)(PCT[i - 1] + (uint32_t)(PCT[i] - PCT[i - 1]) * (mv - MV[i - 1]) / (MV[i] - MV[i - 1]));
   return 100;
 }
