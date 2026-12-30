@@ -1349,6 +1349,17 @@ void saOnRunHint(bool armed) {
     }
   }
 }
+// Could these two instants belong to one run? Not if a gate restarted in between: the shared
+// clock starts again from zero, and the run would be saved as 0.000 s or as half an hour.
+// Two gates broken together may come out a hair backwards, so a little is allowed.
+bool saSameClock(uint32_t from, uint32_t to) {
+  int32_t d = sdiff32(to, from);
+  return d > -50000 && d / 1000 <= (int32_t)params.standaloneTimeoutMs + 1000;
+}
+void saNoTime() {                                 // there is no true time to show, so show none
+  if (saMirror) saGo(SA_READY);
+  else { saShownMs = millis(); saGo(SA_TIMEOUT); }
+}
 void saOnEvent(uint8_t type, bool local, uint32_t us) {
   if (type != V2_BEAM_BREAK) return;              // BEAM_CLEAR/others: run-irrelevant
 
@@ -1360,6 +1371,7 @@ void saOnEvent(uint8_t type, bool local, uint32_t us) {
   }
   if (saState == SA_RUNNING) {                    // Mode 1 / mirror finish
     if (local != saStartLocal) {
+      if (!saSameClock(saStartUs, us)) { saNoTime(); return; }
       saFinishUs = us;
       int32_t d = sdiff32(us, saStartUs); if (d < 0) d = 0;
       saSplitMs = (uint32_t)(((uint32_t)d + 500) / 1000);
@@ -1370,6 +1382,7 @@ void saOnEvent(uint8_t type, bool local, uint32_t us) {
     return;
   }
   if (saState == SA_M2_RUN1) {                    // Mode 2 leg 1: GO -> first gate
+    if (!saSameClock(saGoUs, us)) { saNoTime(); return; }
     saStartLocal = local; saStartUs = us;
     int32_t d = sdiff32(us, saGoUs); if (d < 0) d = 0;
     saSplit1Ms = (uint32_t)(((uint32_t)d + 500) / 1000);
@@ -1378,6 +1391,7 @@ void saOnEvent(uint8_t type, bool local, uint32_t us) {
   }
   if (saState == SA_M2_RUN2) {                    // Mode 2 leg 2: the OTHER gate finishes
     if (local != saStartLocal) {
+      if (!saSameClock(saStartUs, us)) { saNoTime(); return; }
       saFinishUs = us;
       int32_t d2 = sdiff32(us, saStartUs); if (d2 < 0) d2 = 0;
       saSplit2Ms = (uint32_t)(((uint32_t)d2 + 500) / 1000);

@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -508,6 +508,37 @@ int main(int argc, char** argv) {
     pair(3); auto at = [&](int cell) { UA.g.battPinMv = cell / 2; runTo(UA.g.t + 90 * S); return A::battLow; };
     check("3.71 V: no warning", !at(3710)); UA.g.tones.clear(); check("3.69 V: low", at(3690)); check("and it beeps", !UA.g.tones.empty());
     check("3.79 V: still low", at(3790)); check("3.81 V: clear", !at(3810)); check("3.71 V again: still clear", !at(3710));
+  } else if (s == "battery-run") {     // the cell falls below 3.70 V during a run: silent until it is over, the time untouched
+    pair(3); runTo(20 * S); UA.g.battPinMv = UB.g.battPinMv = 1855; runTo(110 * S); check("just above the warning", !A::battLow && !B::battLow);
+    tapB1(UA); runTo(UA.g.t + 1 * S); double go = UA.g.t + 1 * S, fin = go + 20 * S; UA.g.battPinMv = UB.g.battPinMv = 1750;
+    UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({fin}, 0.05 * S); int r = 0; runTo(fin, [&] { if (A::battLow || B::battLow) r++; });
+    check("no warning and no sound during the run", !r && sounds(UA, go).empty() && sounds(UB, go).empty());
+    runTo(fin + 0.5 * S); check("the time is right (20.000 s within 7 ms)", A::saState == A::SA_RESULT && abs((int)A::saSplitMs - 20000) <= 7);
+    runTo(fin + 40 * S); int low = 0, end = 0; for (auto& x : sounds(UA, fin)) (near_(x.ms, 150, 3) ? low : end)++;
+    hear("after the finish", sounds(UA, fin)); check("then both the finish beep and the warning, whole", end == 2 && low == 3 && A::battLow && B::battLow);
+  } else if (s == "beeps-b2-after-app") { // the gate showed the app's run; the next one is started with button 2
+    pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
+    write(UA, {0x38, 1}); write(UA, {0x37, 0xFF, 1}); runTo(UA.g.t + 1 * S); double go = UA.g.t + 0.5 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S);
+    runTo(go + 1.5 * S); check("both displays mirrored the app's run", A::saMirror && A::saState == A::SA_RESULT && B::saState == B::SA_RESULT); write(UA, {0x38, 0}); runTo(UA.g.t + 6 * S); check("and went back to ready", A::saState == A::SA_READY && B::saState == B::SA_READY);
+    double t0 = UA.g.t; UB.g.pin[4] = 0; runTo(t0 + 1 * S); auto p = sounds(UB, t0); hear("button 2 held", p); check("ready to release still beeps", B::saState == B::SA_M2_HOLD && one(p, 80, 102)); UB.g.pin[4] = 1; runTo(UA.g.t + 0.5 * S);
+    check("and the release still sounds", sounds(UB, t0).size() == 2 && sounds(UB, t0)[1].duty == 511);
+  } else if (s.rfind("off-mid-run-", 0) == 0) { // the OTHER gate loses power between start and finish, and comes back
+    int n = s.back() - '0'; bool master = n == 2 || n == 4, m2 = n > 2; Unit &host = master ? UB : UA, &other = master ? UA : UB;   // UA has the lower MAC: it keeps the time
+    #define H(x) (master ? (int)B::x : (int)A::x)
+    pair(3); runTo(60 * S); if (m2) { host.g.pin[4] = 0; runTo(host.g.t + 0.6 * S); host.g.pin[4] = 1; } else tapB1(host); double from = host.g.t; runTo(host.g.t + 1 * S);
+    double go = host.g.t + 0.2 * S; host.g.dist = breaks({go}, 0.05 * S); runTo(go + 0.5 * S); check("running", H(saState) == (m2 ? A::SA_M2_RUN2 : A::SA_RUNNING));
+    double up = host.g.t; power(other); boot(UC, c, "back", master ? 1 : 2, up, 0, 3); double sync = 0;
+    double fin = up + 8 * S; UC.g.dist = breaks({fin}, 0.05 * S); runTo(fin + 0.5 * S, [&] { if (!sync && C::timeSynced) sync = UC.g.t - up; });
+    double want = (fin - (m2 ? from : go)) / 1000; printf("  state %d, shows %d ms, really %.0f ms\n", H(saState), H(saSplitMs), want);
+    if (H(saState) == A::SA_RESULT) check("the time shown is right, within 10 ms", std::fabs(H(saSplitMs) - want) <= 10);
+    else check("no time is shown, and none is listed", H(saState) == A::SA_TIMEOUT && H(recentCount) == 0);
+    runTo(fin + 20 * S); check("afterwards the pair is ready again", H(saState) == A::SA_READY || H(saState) == A::SA_RESULT);
+    // the same with a stamp from before the clock agreed, and with a clock past 36 minutes
+    cur = &host.g; for (uint32_t from : {600000000u, 2400000000u}) { int k = H(recentCount);
+      if (master) { B::saMirror = false; B::saState = B::SA_RUNNING; B::saStartLocal = true; B::saStartUs = from; B::saTimeoutAtMs = millis() + 30000; B::saOnEvent(1, false, 5000000u); }
+      else { A::saMirror = false; A::saState = A::SA_RUNNING; A::saStartLocal = true; A::saStartUs = from; A::saTimeoutAtMs = millis() + 30000; A::saOnEvent(1, false, 5000000u); }
+      printf("  a finish from a restarted clock: state %d, shows %d ms\n", H(saState), H(saSplitMs)); check("is not a result", H(saState) != A::SA_RESULT && H(recentCount) == k); }
+    #undef H
   } else if (s == "test-luna") {       // each wiring fault gives its own message
     pair(3); runTo(6 * S); UA.g.lunaAlive = false; runTo(9 * S);
     expect("no power or no pin 3 wire", say(UA, "LUNA"), "FAIL: no data at all");
