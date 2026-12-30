@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b6 (b5 + every buzzer tone at 2000 Hz)"
+#define FW_BUILD "gate-g2-b7-beeps (b6 + quiet beeps, B2 go, late finish)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -319,17 +319,28 @@ bool     battLow = false;
 unsigned long battLowBeepMs = 0;
 
 // ===================== g2: buzzer (rev 3) ==================================
-struct Tone { uint16_t hz; uint16_t ms; };
 // The part is a passive buzzer rated at 2000 Hz: loudest there, much quieter away
-// from it. So every tone is 2000 Hz and the patterns differ by RHYTHM, never pitch.
+// from it. So every tone is 2000 Hz and sounds differ by RHYTHM and LOUDNESS, never pitch.
+// Loudness is the PWM duty, and EVERY step carries its own, so a quiet beep cannot
+// leave the next one quiet. Out of 1023: 511 is half on, the loudest there is.
+struct Tone { uint16_t duty; uint16_t ms; };
 const uint16_t BUZZER_HZ = 2000;
-const Tone PAT_CHIRP[]  = { {BUZZER_HZ, 60}, {0, 40}, {BUZZER_HZ, 60} };       // two ticks
-const Tone PAT_ARMED[]  = { {BUZZER_HZ, 80} };                                 // one short
-const Tone PAT_FINISH[] = { {BUZZER_HZ, 120}, {0, 60}, {BUZZER_HZ, 120} };     // two
-const Tone PAT_LOWBAT[] = { {BUZZER_HZ, 150}, {0, 100}, {BUZZER_HZ, 150}, {0, 100}, {BUZZER_HZ, 150} };  // three
-const Tone PAT_ERROR[]  = { {BUZZER_HZ, 400} };                                // one long
-const Tone PAT_SET[]    = { {BUZZER_HZ, 100} };                                // short; "go" is SS_GO_MS, long
-const Tone PAT_TEST[]   = { {BUZZER_HZ, 400}, {0, 150}, {BUZZER_HZ, 400}, {0, 150}, {BUZZER_HZ, 400} };
+const uint16_t LOUD  = 511;
+const uint16_t QUIET = 102;                                             // 10%. Raise if too faint, lower if too loud
+const Tone PAT_POWERON[] = { {QUIET, 60} };                             // one tick
+const Tone PAT_ARMED[]  = { {QUIET, 80} };                              // one short
+const Tone PAT_GO[]     = { {LOUD, 300} };                              // B2 released
+const Tone PAT_FINISH[] = { {LOUD, 120}, {0, 60}, {LOUD, 120} };        // two, FINISH_BEEP_MS after the finish
+const Tone PAT_LOWBAT[] = { {LOUD, 150}, {0, 100}, {LOUD, 150}, {0, 100}, {LOUD, 150} };  // three
+const Tone PAT_ERROR[]  = { {LOUD, 400} };                              // one long
+const Tone PAT_SET[]    = { {LOUD, 100} };                              // short; "go" is SS_GO_MS, long
+const Tone PAT_TEST[]   = { {LOUD, 400}, {0, 150}, {LOUD, 400}, {0, 150}, {LOUD, 400} };
+// The finish beep waits, so nothing sounds as the runner crosses. Any new arm cancels it.
+const unsigned long FINISH_BEEP_MS = 1000;
+bool     finBeepPending = false;
+unsigned long finBeepAtMs = 0;
+unsigned long finBeepCmdMs = 0;    // last finish BEEP taken from the app (it sends two copies); 0 = none
+unsigned long lastBreakMs = 0;     // this gate's last beam break, for the beep only, never for a time
 const Tone* patSteps = nullptr; uint8_t patLen = 0, patIdx = 0;
 unsigned long patStepEndMs = 0;
 bool     patPlaying = false;
@@ -507,7 +518,10 @@ void lunaOnDataFrame(unsigned long nowUs);
 void battService(unsigned long nowMs);
 uint8_t battPercentFromMv(uint16_t mv);
 void buzzPlay(const Tone* steps, uint8_t n, bool force);
-void buzzTone(uint16_t hz, uint16_t ms);
+void buzzTone(uint16_t ms);
+void finishBeepAt(unsigned long atMs);
+void finishBeepCancel();
+void finishBeepFromApp(unsigned long nowMs);
 void buzzService(unsigned long nowMs);
 void startSignalBegin(uint16_t minMs, uint16_t maxMs);
 void startSignalService(unsigned long nowMs);
@@ -762,6 +776,7 @@ void v2BeamDetect(int16_t dist, unsigned long nowUs) {
     v2EmitLocalEvent(beam ? V2_BEAM_BREAK : V2_BEAM_CLEAR, sharedMicros(), 0);
     markActivity();                                // after the stamp: wakes the OLED
     beamBrokenSinceMs = beam ? millis() : 0;       // g2: for the blocked flag only
+    if (beam) lastBreakMs = beamBrokenSinceMs;     // g2: for the finish beep only
   }
 }
 
@@ -801,7 +816,7 @@ void v2ServiceButtons(unsigned long nowMs) {
 
 void v2FireBuzzer(uint16_t durMs) {
   if (hwRev >= 3) {                       // rev 3: a tone on GPIO13, never a DC level
-    buzzTone(BUZZER_HZ, durMs);
+    buzzTone(durMs);
     v2EmitLocalEvent(V2_BUZZER_FIRED, sharedMicros(), 0);   // GO reference, at fire
     return;
   }
@@ -1011,7 +1026,7 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
       if (fromBle) v2Rebroadcast(f, len);
       break;
     case V2_RUN_HINT:
-      if (len >= 3) { uint8_t tgt = f[1]; if (tgt == v2GateId || tgt == GATE_ID_ALL) saOnRunHint(f[2] != 0); }
+      if (len >= 3) { uint8_t tgt = f[1]; if (tgt == v2GateId || tgt == GATE_ID_ALL) { finishBeepCancel(); saOnRunHint(f[2] != 0); } }
       if (fromBle) v2Rebroadcast(f, len);        // relay so the other display gate mirrors too
       break;
     // g2: ARM is a fact about the PHONE, so only the gate the phone is connected to
@@ -1021,6 +1036,7 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
     case V2_ARM:
       if (fromBle && len >= 2) {
         appArmSeen = true;
+        if (f[1] && !appArmed) finishBeepCancel();       // a new rep, not a refresh
         appArmed = (f[1] != 0);
         appArmRefreshMs = millis();
         if (!appArmed && ssPending) ssPending = false;   // disarm cancels a pending "go"
@@ -1032,10 +1048,11 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
       if (len >= 3) {
         uint8_t tgt = f[1];
         if (tgt == v2GateId || tgt == GATE_ID_ALL) {
-          if (f[2] == 1) buzzPlay(PAT_ARMED, 1, false);
-          else if (f[2] == 2) buzzPlay(PAT_FINISH, 3, false);
+          if (f[2] == 0) finishBeepCancel();             // the run was discarded, or another began
+          else if (f[2] == 1) { finishBeepCancel(); buzzPlay(PAT_ARMED, 1, false); }
+          else if (f[2] == 2) finishBeepFromApp(millis());
           else if (f[2] == 3) buzzPlay(PAT_ERROR, 1, false);
-          else if (f[2] == 4) buzzPlay(PAT_CHIRP, 3, false);
+          else if (f[2] == 4) buzzPlay(PAT_POWERON, 1, false);
         }
       }
       if (fromBle) v2Rebroadcast(f, len);
@@ -1226,8 +1243,11 @@ void saGo(SaState s) {
   // g2 feedback beeps (rev 3, if enabled). Real standalone runs only: a MIRROR is
   // the app's run, and the app decides whether to beep for it (BEEP 0x39).
   if (!saMirror) {
-    if (s == SA_ARMED) buzzPlay(PAT_ARMED, 1, false);
-    else if (s == SA_RESULT) buzzPlay(PAT_FINISH, 3, false);
+    // B2's "armed" is RELEASE TO START. Its go stamp is taken before this call.
+    if (s == SA_STARTING || s == SA_ARMED || s == SA_M2_HOLD || s == SA_M2_RUN1) finishBeepCancel();
+    if (s == SA_ARMED || s == SA_M2_HOLD) buzzPlay(PAT_ARMED, 1, false);
+    else if (s == SA_M2_RUN1) buzzPlay(PAT_GO, 1, false);
+    else if (s == SA_RESULT) finishBeepAt(millis() + FINISH_BEEP_MS);
     else if (s == SA_TIMEOUT && prev != SA_TIMEOUT) buzzPlay(PAT_ERROR, 1, false);
   }
 }
@@ -1756,28 +1776,49 @@ void battService(unsigned long nowMs) {
 }
 
 // ===================== g2: buzzer (rev 3) ==================================
-// LEDC PWM at BUZZER_HZ, 50% duty (ledcWriteTone). The part is a passive buzzer: a DC
-// level would only click and heat the coil, so the pin is never held high.
+// LEDC PWM at BUZZER_HZ, set once by ledcAttach; a sound is only a change of duty, a
+// register write that waits for nothing. The part is a passive buzzer: a DC level would
+// only click and heat the coil, so the pin is never held high.
+void buzzDrive(uint16_t duty) { ledcWrite(BUZZER_PIN_V3, duty); }
 void buzzPlay(const Tone* steps, uint8_t n, bool force) {
   if (hwRev < 3) return;
   if (!force && !xp.buzzerEnable) return;
   if (ssPending || buzzToneOn) return;            // never talk over a start signal
   patSteps = steps; patLen = n; patIdx = 0; patPlaying = true;
-  ledcWriteTone(BUZZER_PIN_V3, steps[0].hz);
+  buzzDrive(steps[0].duty);
   patStepEndMs = millis() + steps[0].ms;
 }
-void buzzTone(uint16_t hz, uint16_t ms) {
+void buzzTone(uint16_t ms) {
   if (hwRev < 3) return;
   patPlaying = false;
-  ledcWriteTone(BUZZER_PIN_V3, hz);
+  buzzDrive(LOUD);
   buzzToneOn = true; buzzToneEndMs = millis() + ms;
+}
+void finishBeepAt(unsigned long atMs) {
+  if (hwRev < 3) return;
+  finBeepPending = true; finBeepAtMs = atMs;
+}
+void finishBeepCancel() { finBeepPending = false; finBeepCmdMs = 0; }
+// The app has saved the run. Count from the crossing this gate saw, not from now, so the
+// time the phone took does not add to the wait. An older crossing: beep at once.
+void finishBeepFromApp(unsigned long nowMs) {
+  if (finBeepCmdMs && ageMs(nowMs, finBeepCmdMs) < 1500) return;     // the second copy
+  finBeepCmdMs = nowMs ? nowMs : 1;
+  unsigned long since = lastBreakMs ? ageMs(nowMs, lastBreakMs) : FINISH_BEEP_MS;
+  finishBeepAt(nowMs + (since < FINISH_BEEP_MS ? FINISH_BEEP_MS - since : 0));
 }
 void buzzService(unsigned long nowMs) {
   if (hwRev < 3) return;
-  if (buzzToneOn && (long)(nowMs - buzzToneEndMs) >= 0) { ledcWriteTone(BUZZER_PIN_V3, 0); buzzToneOn = false; }
+  if (buzzToneOn && (long)(nowMs - buzzToneEndMs) >= 0) { buzzDrive(0); buzzToneOn = false; }
+  // waits for any sound already playing (a low battery warning) to end
+  if (finBeepPending && !patPlaying && !buzzToneOn && !ssPending && (long)(nowMs - finBeepAtMs) >= 0) {
+    finBeepPending = false;
+    buzzPlay(PAT_FINISH, 3, false);
+    return;
+  }
   if (!patPlaying || (long)(nowMs - patStepEndMs) < 0) return;
-  if (++patIdx >= patLen) { ledcWriteTone(BUZZER_PIN_V3, 0); patPlaying = false; return; }
-  ledcWriteTone(BUZZER_PIN_V3, patSteps[patIdx].hz);
+  if (++patIdx >= patLen) { buzzDrive(0); patPlaying = false; return; }
+  buzzDrive(patSteps[patIdx].duty);
   patStepEndMs = nowMs + patSteps[patIdx].ms;
 }
 
@@ -1790,7 +1831,8 @@ void startSignalBegin(uint16_t minMs, uint16_t maxMs) {
   if (maxMs < minMs) maxMs = minMs;
   uint32_t span = (uint32_t)(maxMs - minMs) + 1;
   patPlaying = false; buzzToneOn = false;
-  ledcWriteTone(BUZZER_PIN_V3, PAT_SET[0].hz);
+  finishBeepCancel();
+  buzzDrive(PAT_SET[0].duty);
   buzzToneOn = true; buzzToneEndMs = millis() + PAT_SET[0].ms;
   ssGoAtMs = millis() + PAT_SET[0].ms + minMs + (esp_random() % span);
   ssPending = true;
@@ -1800,7 +1842,7 @@ void startSignalBegin(uint16_t minMs, uint16_t maxMs) {
 void startSignalService(unsigned long nowMs) {
   if (!ssPending || (long)(nowMs - ssGoAtMs) < 0) return;
   ssPending = false;
-  ledcWriteTone(BUZZER_PIN_V3, BUZZER_HZ);
+  buzzDrive(LOUD);
   uint32_t goUs = sharedMicros();
   buzzToneOn = true; buzzToneEndMs = nowMs + SS_GO_MS;
   v2EmitLocalEvent(V2_BUZZER_FIRED, goUs, 0x01);  // flags bit0: start-signal go
@@ -1826,6 +1868,8 @@ void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len) {
   if (len < 10) return;
   int i = findPeer(src);
   if (i < 0) return;
+  // The other gate has just started something new: its rep, not the last one, has the sound.
+  if (f[8] & ~peerInfoFlags[i] & (GI_SA_ACTIVE | GI_APP_ARMED)) finishBeepCancel();
   peerInfoFlags[i] = f[8]; peerInfoPct[i] = f[5]; peerInfoMs[i] = millis();
   peerInfoCaps[i] = f[4]; peerInfoFlags2[i] = len >= 11 ? f[10] : 0;
 }
@@ -1897,7 +1941,7 @@ void autoOffService(unsigned long nowMs) {
   if (ageMs(nowMs, lastActivityMs) < (unsigned long)xp.autoOffMin * 60000UL) return;
   Serial.println("[power] idle — deep sleep (B1 wakes)");
   Serial2.write(LUNA_PS_ON_10, 6); delay(50);
-  if (hwRev >= 3) ledcWriteTone(BUZZER_PIN_V3, 0);
+  if (hwRev >= 3) buzzDrive(0);
   if (has_display) u8g2.setPowerSave(1);
   rtc_gpio_pullup_en((gpio_num_t)BUTTON1_PIN);
   rtc_gpio_pulldown_dis((gpio_num_t)BUTTON1_PIN);
@@ -2218,7 +2262,7 @@ void setup() {
     // rev 3: GPIO25 is unconnected and is never driven. The buzzer MOSFET's gate
     // has an external pulldown, so it is off until LEDC takes the pin.
     ledcAttach(BUZZER_PIN_V3, BUZZER_HZ, 10);
-    ledcWriteTone(BUZZER_PIN_V3, 0);
+    buzzDrive(0);
     analogSetPinAttenuation(BATT_PIN_V3, ADC_11db);
   } else {
     pinMode(BUZZER_PIN, OUTPUT);              // rev 2: exactly a3
@@ -2298,7 +2342,7 @@ void setup() {
 
   saState = SA_SYNCING;
   markActivity();
-  buzzPlay(PAT_CHIRP, 3, false);               // rev 3: power-on chirp
+  buzzPlay(PAT_POWERON, 1, false);             // rev 3: quiet power-on beep
   Serial.println("[boot] ready");
 }
 

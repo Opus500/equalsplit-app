@@ -13,7 +13,8 @@ inline void delay(unsigned ms) { cur->t += ms * 1000.0; }
 inline void pinMode(int p, int m) { cur->pinModeOf[p] = m; }
 inline int digitalRead(int p) { return cur->pin[p]; }
 inline void digitalWrite(int p, int v) { if (p == 25) cur->digitalWrites25.push_back(v); }
-inline bool ledcAttach(int, unsigned, int) { return true; }
+inline bool ledcAttach(int, unsigned hz, int) { cur->ledcHz = (int)hz; return true; }
+inline bool ledcWrite(int, unsigned duty) { int hz = duty ? cur->ledcHz : 0; cur->toneHz = hz; cur->tones.push_back({cur->t, hz}); cur->duties.push_back((int)duty); return true; }
 inline unsigned ledcWriteTone(int, unsigned hz) { cur->toneHz = (int)hz; cur->tones.push_back({cur->t, (int)hz}); return hz; }
 inline void analogSetPinAttenuation(int, int) {}
 inline unsigned analogReadMilliVolts(int) { cur->t += 60; return (unsigned)cur->battPinMv; }
