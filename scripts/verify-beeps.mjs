@@ -21,12 +21,13 @@ const check = (label, got, want = true) => {
   if (!ok) failures++;
   console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${ok ? '' : `\n         got  ${JSON.stringify(got)}\n         want ${JSON.stringify(want)}`}`);
 };
-const CANCEL = 0, ARMED = 1, FINISH = 2;
-function rig(buzzers = [1, 2]) {
+const CANCEL = 0, ARMED = 1, FINISH = 2, AT = 5, US = 123456;
+function rig(kind = { 1: 'timed', 2: 'timed' }) {
   const w = { t: 1000, sent: [], timers: [], busy: false };
   w.b = new GateBeeps({
-    send: (g, p) => w.sent.push([g, p]),
-    hasBuzzer: (g) => buzzers.includes(g),
+    send: (g, p, us) => w.sent.push(us === undefined ? [g, p] : [g, p, us]),
+    buzzer: (g) => kind[g] ?? 'none',
+    gateIds: [1, 2],
     busy: () => w.busy,
     now: () => w.t,
     later: (fn, ms) => w.timers.push({ at: w.t + ms, fn }),
@@ -45,29 +46,35 @@ console.log('1. what is sent');
   w.b.armed(1);
   check('armed goes once, to the start gate', w.sent, [[1, ARMED]]);
   w = rig();
-  w.b.finished(2); w.pass(FINISH_COPY_MS);
-  check('a saved run goes twice, to the finish gate', w.sent, [[2, FINISH], [2, FINISH]]);
-  w = rig([1]);
-  w.b.finished(2); w.b.armed(2); w.pass(5000); w.b.cancelFinish();
+  w.b.finished(2, US); w.pass(FINISH_COPY_MS);
+  check('a saved run goes twice, to both gates, with the finish instant', w.sent, [[1, AT, US], [2, AT, US], [1, AT, US], [2, AT, US]]);
+  w = rig({ 1: 'old', 2: 'old' });
+  w.b.finished(2, US); w.pass(FINISH_COPY_MS);
+  check('on b7 gates: the finish gate only, as that app did', w.sent, [[2, FINISH], [2, FINISH]]);
+  w = rig({ 1: 'timed', 2: 'none' });
+  w.b.finished(2, US);
+  check('a v2 finish gate is left alone; the v3 start gate still beeps', w.sent, [[1, AT, US]]);
+  w = rig({});
+  w.b.finished(2, US); w.b.armed(2); w.pass(5000); w.b.cancelFinish();
   check('a gate with no buzzer (rev 2, or a3) is sent nothing at all', w.sent, []);
 }
 console.log('2. what stops it');
 {
   let w = rig();
-  w.b.finished(2); w.pass(50); w.b.cancelFinish(); w.pass(5000);
-  check('discarded at once: a cancel, and no second copy', w.sent, [[2, FINISH], [2, CANCEL]]);
+  w.b.finished(2, US); w.pass(50); w.b.cancelFinish(); w.pass(5000);
+  check('discarded at once: a cancel to both, and no second copy', w.sent, [[1, AT, US], [2, AT, US], [1, CANCEL], [2, CANCEL]]);
   w = rig();
   w.b.finished(2); w.pass(500); w.b.cancelFinish();
   check('discarded later: a cancel', w.sent.at(-1), [2, CANCEL]);
   w = rig();
   w.b.finished(2); w.pass(5000); w.b.cancelFinish(); w.b.cancelFinish();
-  check('long after it has played, nothing more is sent', w.sent.length, 2);
+  check('long after it has played, nothing more is sent', w.sent.length, 4);
   w = rig();
   w.busy = true; w.b.finished(2); w.pass(5000);
   check('a save that lands after the next rep was armed is silent', w.sent, []);
   w = rig();
   w.b.finished(2); w.busy = true; w.pass(5000);
-  check('a rep armed between the copies stops the second', w.sent.length, 1);
+  check('a rep armed between the copies stops the second', w.sent.length, 2);
 }
 console.log('3. every path in the app uses it');
 {
@@ -82,14 +89,42 @@ console.log('3. every path in the app uses it');
     const parts = src(file).split('.then((runId) => {').slice(1).filter((x) => x.split('.catch(')[0].includes(call));
     check(`${file}: ${n} finish beep(s), each after the save`, [parts.length, src(file).split(call).length - 1], [n, n]);
   };
-  after('screens/TimerScreen.tsx', 'finishBeep(run.finishGateId)', 2);
-  after('screens/DrillsScreen.tsx', 'finishBeep(run.finishGateId)', 1);
-  after('screens/RepeatsScreen.tsx', 'v2.finishBeep(rep.gateId)', 1);
+  after('screens/TimerScreen.tsx', 'finishBeep(run.finishGateId, run.finishUs)', 2);
+  after('screens/DrillsScreen.tsx', 'finishBeep(run.finishGateId, run.finishUs)', 1);
+  after('screens/RepeatsScreen.tsx', 'v2.finishBeep(rep.gateId, rep.closeUs)', 1);
   check('discarding a run drops its beep', /const discard = useCallback[\s\S]{0,300}cancelBeepRef\.current\(\)/.test(src('runs/PendingRunProvider.tsx')));
   const { DrillEngine, DRILL_SHUTTLE } = await import('../src/ble/drills.ts');
   const e = new DrillEngine({ ...DRILL_SHUTTLE, lockoutMs: 0 }); let run = null; e.onRun = (r) => { run = r; }; e.arm();
   e.onBeam('break', 1, 0, 0); e.onBeam('clear', 1, 1e5, 100); e.onBeam('break', 1, 3e6, 3000); e.onBeam('break', 1, 6e6, 6000);
   check('a shuttle finishes, and beeps, at gate 1', run?.finishGateId, 1);
+}
+console.log('4. the sound settings');
+{
+  const B = await import('../src/ble/beepSettings.ts');
+  const V = await import('../src/ble/v2.ts');
+  const fw = readFileSync(new URL('../firmware/gate-g2/gate-g2.ino', import.meta.url), 'utf8');
+  const table = fw.slice(fw.indexOf('EV_DEFAULT[EV_COUNT] = {'), fw.indexOf('const uint16_t EV_DUTY'));
+  check('the app and the gate agree on every default, in the same order',
+    [...table.matchAll(/\{(\d+), (\d+), (\d)\}/g)].map((m) => [+m[1], +m[2], +m[3]]), B.BEEP_EVENTS.map((e) => [e.def.hz, e.def.ms, e.def.count]));
+  const lim = (n) => +fw.match(new RegExp(`${n} = (\\d+)`))[1];
+  check('and on the limits', [lim('SND_HZ_MIN'), lim('SND_HZ_MAX'), lim('SND_MS_MIN'), lim('SND_MS_MAX'), lim('SND_N_MAX')],
+    [B.BEEP_LIMITS.hz.min, B.BEEP_LIMITS.hz.max, B.BEEP_LIMITS.ms.min, B.BEEP_LIMITS.ms.max, B.BEEP_LIMITS.count.max]);
+  let bad = 0;
+  for (const hz of [1000, 2050, 4000]) for (const ms of [30, 400, 1000]) for (const count of [1, 3, 5]) if (!B.sameSound(B.unpackSound(B.packSound({ hz, ms, count })), { hz, ms, count })) bad++;
+  check('every corner survives packing', bad, 0);
+  check('nonsense is not a sound', [0, 0xffffffff, 999 | (100 << 12) | (1 << 22)].map(B.unpackSound), [null, null, null]);
+  const u = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+  const info = [0x22, 1, 2, 3, 0xff, 80, 0, 15, 0x40, 4, 0, 3, ...u(B.packSound({ hz: 3000, ms: 250, count: 4 }))];
+  check('GATE_INFO carries one sound', V.parseV2Frame(new Uint8Array(info)).beep, { event: 3, sound: { hz: 3000, ms: 250, count: 4 } });
+  check('an 11-byte one (b7, or a v2 board) carries none', V.parseV2Frame(new Uint8Array(info.slice(0, 11))).beep, null);
+  check('FinishAt layout', Array.from(V.buildFinishAt(2, 0x04030201)), [0x39, 2, 5, 1, 2, 3, 4]);
+  check('Test layout', Array.from(V.buildTryBeep(1, 7, { hz: 2000, ms: 300, count: 1 })), [0x39, 1, 23, ...u(B.packSound({ hz: 2000, ms: 300, count: 1 }))]);
+  const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
+  check('Settings shows the controls, only when a gate has them, locked while timing',
+    /\{v2\.beepGateIds\.length \? <BeepSettings disabled=\{timingNow\} \/> : null\}/.test(read('screens/SettingsScreen.tsx')));
+  const ui = read('components/BeepSettings.tsx');
+  check('with pitch, length, number, test and reset',
+    ['label="Pitch"', 'label="Length"', 'label="Number of beeps"', 'label="Test beep"', 'label="Reset to default"', 'label="Reset all beeps"'].map((x) => ui.includes(x)), Array(6).fill(true));
 }
 console.log(failures ? `\nRESULT: ${failures} FAILURE(S)` : '\nRESULT: OK');
 process.exitCode = failures ? 1 : 0;

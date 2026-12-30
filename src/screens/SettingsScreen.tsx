@@ -26,6 +26,7 @@ import { useSettings } from '../settings/SettingsProvider';
 import { NoteWithMore } from '../components/InfoSheet';
 import { CAP2_BUZZER, CAP2_RANGE_PREVIEW, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
 import { DistanceSlider } from '../components/DistanceSlider';
+import { BeepSettings } from '../components/BeepSettings';
 import { useV2 } from '../ble/V2Provider';
 import { COLUMN_MAX_WIDTH, topPad, useLayout } from '../layout';
 import { INTERACTIVE } from '../theme';
@@ -186,10 +187,11 @@ export default function SettingsScreen({
               />
             </View>
             <Text style={styles.note}>
-              A quiet beep at power-on and when a run is armed, a long one when button 2 is
-              released, and two about a second after a time is saved. Also warns when a battery is
-              low. Saved on the gates.
+              Beeps at power-on, when a run is armed, when button 2 is released, about a second
+              after a time is saved, when a run times out and when a battery is low. Saved on the
+              gates. The start signal always sounds.
             </Text>
+            {v2.beepGateIds.length ? <BeepSettings disabled={timingNow} /> : null}
             {hasStartSignal ? (
               <>
                 <View style={[styles.devRow, { marginTop: 14 }]}>

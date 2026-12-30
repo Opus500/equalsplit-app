@@ -186,7 +186,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
-        finishBeep(run.finishGateId);
+        finishBeep(run.finishGateId, run.finishUs);
         // Advance only once the rep is COMMITTED (see TimerV2Screen).
         roster.completeRun();
         // Open the discard window on this rep. It stays open until the next one

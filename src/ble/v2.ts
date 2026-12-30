@@ -23,7 +23,10 @@ import {
   GI2_BLOCKED,
   GI2_TIMING,
   V2Cmd,
+  BeepPattern,
+  CAP2_BEEP_CONFIG,
 } from './v2constants';
+import { BEEP_EVENTS, packSound, unpackSound, type BeepSound } from './beepSettings';
 
 function u16(b: Uint8Array, o: number): number {
   return (b[o] | (b[o + 1] << 8)) & 0xffff;
@@ -106,7 +109,8 @@ export type V2Frame =
        *  older firmware, or an a3 bridge that relayed only the first 8 bytes. */
       ext: { hwRev: number; caps2: number; flags: number } | null;
     }
-  | { kind: 'gateInfo'; gateId: number; hw: GateHw }
+  /** beep: one of the gate's eight sounds; they take turns (b8, rev 3). */
+  | { kind: 'gateInfo'; gateId: number; hw: GateHw; beep: { event: number; sound: BeepSound } | null }
   | ({ kind: 'dist' } & DistReading);
 
 function parseCaps(c: number): V2Caps {
@@ -118,6 +122,13 @@ function parseCaps(c: number): V2Caps {
     setNumber: (c >>> 4) & 0x07,
     rebootPending: (c & 0x80) !== 0,
   };
+}
+
+/** GATE_INFO [11] event, [12..15] its packed sound. */
+function parseBeep(b: Uint8Array): { event: number; sound: BeepSound } | null {
+  if (b.length < 16 || (b[4] & CAP2_BEEP_CONFIG) === 0 || b[11] >= BEEP_EVENTS.length) return null;
+  const sound = unpackSound(u32(b, 12));
+  return sound ? { event: b[11], sound } : null;
 }
 
 /** Parse one raw notification as a v2 frame. Returns null for v1/unknown frames
@@ -180,6 +191,7 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
           blocked: b.length >= 11 ? (b[10] & GI2_BLOCKED) !== 0 : false,
           timing: b.length >= 11 ? (b[10] & GI2_TIMING) !== 0 : false,
         },
+        beep: parseBeep(b),
       };
     case V2Link.Dist:
       if (b.length < 7) return null;
@@ -279,6 +291,18 @@ export function buildArm(armed: boolean): Uint8Array {
 export function buildBeep(target: number, pattern: number): Uint8Array {
   return new Uint8Array([V2Cmd.Beep, target & 0xff, pattern & 0xff]);
 }
+
+function beepWithU32(target: number, pattern: number, v: number): Uint8Array {
+  const f = new Uint8Array(7);
+  f.set([V2Cmd.Beep, target & 0xff, pattern & 0xff]);
+  putU32(f, 3, v >>> 0);
+  return f;
+}
+/** BEEP 5 (b8) — the finish beep, 1 s after this instant in the gates' shared clock. */
+export const buildFinishAt = (target: number, finishUs: number) => beepWithU32(target, BeepPattern.FinishAt, finishUs);
+/** BEEP 16+ (b8) — play this sound as that event would, without saving it. */
+export const buildTryBeep = (target: number, event: number, s: BeepSound) =>
+  beepWithU32(target, BeepPattern.Try + event, packSound(s));
 
 /** START_SIGNAL (0x3A, g2) — "set", a random wait in [minMs, maxMs], "go".
  *  maxMs 0 cancels a pending one. */

@@ -185,7 +185,7 @@ export default function TimerScreen() {
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
-        finishBeep(run.finishGateId);
+        finishBeep(run.finishGateId, run.finishUs);
         // Advance as soon as the run is COMMITTED. Discarding it calls
         // revertAdvance(), which puts this athlete back up — the cursor is not
         // held back waiting for the window to close.
@@ -264,7 +264,7 @@ export default function TimerScreen() {
     })
       .then((runId) => {
         setDbg(`saved ${fmt(run.totalMs, 3)}s ✓ (start signal)`);
-        finishBeep(run.finishGateId);
+        finishBeep(run.finishGateId, run.finishUs);
         roster.completeRun();
         pendingRef.current.offerRun({
           runId,

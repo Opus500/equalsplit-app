@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -42,6 +43,8 @@ import {
   StartSignalEngine,
   buildArm,
   buildBeep,
+  buildFinishAt,
+  buildTryBeep,
   buildStartSignal,
   buildPreview,
   type DistReading,
@@ -77,12 +80,15 @@ import {
 import {
   BATTERY_NOT_SENSED,
   GATE_ID_ALL,
+  BeepPattern,
+  CAP2_BEEP_CONFIG,
   CAP2_BUZZER,
   GI_BUZZER_ON,
   GI_LOW_BATT,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
 import { GateBeeps } from './gateBeeps';
+import { PARAM_BEEP_BASE, packSound, sameSound, type BeepSound } from './beepSettings';
 import { sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
@@ -233,13 +239,22 @@ export type V2ContextValue = {
   lastSignalRun: SignalRun | null;
   startSignal: (soundCompMs: number, minMs?: number, maxMs?: number) => void;
   cancelSignal: () => void;
-  /** The run is SAVED: two beeps on the gate it finished at, about a second after the
-   *  crossing (rev 3; obeys the gate's buzzer setting; silent if a new rep has begun). */
-  finishBeep: (gateId: number) => void;
+  /** The run is SAVED: the finish beep on both gates, about a second after the crossing
+   *  (rev 3; obeys the gate's buzzer setting; silent if a new rep has begun). finishUs is
+   *  the crossing in the gates' shared clock. */
+  finishBeep: (finishGateId: number, finishUs: number) => void;
   /** The run was discarded: drop its beep if the gate has not played it yet. */
   cancelFinishBeep: () => void;
   /** Feedback beeps on/off on every gate, persisted on the gate. */
   setBuzzerEnabled: (on: boolean) => Promise<void>;
+  /** Gates whose sounds can be set (b8, rev 3), and what each last said it plays. */
+  beepGateIds: number[];
+  beepSounds: Record<number, Record<number, BeepSound>>;
+  requestBeepSounds: () => void;
+  /** Save one sound on every such gate. Resolves to the ids that did NOT confirm it. */
+  setBeepSound: (event: number, sound: BeepSound) => Promise<number[]>;
+  /** Play a sound on every such gate without saving it. */
+  testBeep: (event: number, sound: BeepSound) => void;
   /** Set one gate's detection distance (cm) and confirm it by reading the gate's
    *  status back. Saved on the gate (SET_PARAM 0x0003, persist), so it survives a
    *  restart. Works on a3 firmware as well as later builds, and on the gate the
@@ -299,6 +314,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [restState, setRestState] = useState<RestRepState>('idle');
   const [lastRestRep, setLastRestRep] = useState<RestRep | null>(null);
   const [hw, setHw] = useState<Record<number, GateHw>>({});
+  const [beepSounds, setBeepSounds] = useState<Record<number, Record<number, BeepSound>>>({});
+  // The same, with when it was heard, for the read-back in setBeepSound.
+  const beepWriteRef = useRef<Record<number, number>>({}); // latest write per event
+  const beepHeardRef = useRef<Record<string, { sound: BeepSound; at: number }>>({});
   const hwRef = useRef(hw);
   hwRef.current = hw;
   const [signalState, setSignalState] = useState<SignalState>('idle');
@@ -598,6 +617,15 @@ export function V2Provider({ children }: { children: ReactNode }) {
           if (f.gateId) {
             hwHeardRef.current[f.gateId] = perfNow();
             setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
+            if (f.beep) {
+              const { event, sound } = f.beep;
+              beepHeardRef.current[`${f.gateId}:${event}`] = { sound, at: perfNow() };
+              setBeepSounds((prev) =>
+                sameSound(prev[f.gateId]?.[event], sound)
+                  ? prev
+                  : { ...prev, [f.gateId]: { ...prev[f.gateId], [event]: sound } },
+              );
+            }
           }
           break;
         case 'dist':
@@ -766,6 +794,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     try {
       idToMacRef.current = {};
       setHw({}); // ids are about to be dealt again, perhaps to other gates
+      setBeepSounds({});
+      beepHeardRef.current = {};
       hwHeardRef.current = {};
       watchRef.current.stop();
       await bringUpSession({
@@ -831,6 +861,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
         signalRef.current.reset();
         setSignalState('idle');
         setHw({});
+        setBeepSounds({});
+        beepHeardRef.current = {};
         hwHeardRef.current = {};
         armSentRef.current = null;
         setPhase('idle');
@@ -962,8 +994,15 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const beepsRef = useRef<GateBeeps | null>(null);
   if (!beepsRef.current) {
     beepsRef.current = new GateBeeps({
-      send: (gateId, pattern) => void sendFrame(buildBeep(gateId, pattern)).catch(() => {}),
-      hasBuzzer: (gateId) => ((hwRef.current[gateId]?.caps2 ?? 0) & CAP2_BUZZER) !== 0,
+      send: (gateId, pattern, finishUs) =>
+        void sendFrame(
+          pattern === BeepPattern.FinishAt ? buildFinishAt(gateId, finishUs ?? 0) : buildBeep(gateId, pattern),
+        ).catch(() => {}),
+      buzzer: (gateId) => {
+        const caps2 = hwRef.current[gateId]?.caps2 ?? 0;
+        return (caps2 & CAP2_BUZZER) === 0 ? 'none' : (caps2 & CAP2_BEEP_CONFIG) !== 0 ? 'timed' : 'old';
+      },
+      gateIds: [START_ID, FINISH_ID],
       busy: () =>
         armPendingRef.current ||
         engineRef.current.state !== 'idle' ||
@@ -976,7 +1015,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
     });
   }
   const beeps = beepsRef.current;
-  const finishBeep = useCallback((gateId: number) => beeps.finished(gateId), [beeps]);
+  const finishBeep = useCallback(
+    (finishGateId: number, finishUs: number) => beeps.finished(finishGateId, finishUs),
+    [beeps],
+  );
   const cancelFinishBeep = useCallback(() => beeps.cancelFinish(), [beeps]);
 
   // v2-only arm (Timer). No gate command needed — v2 gates emit edges always;
@@ -1402,6 +1444,51 @@ export function V2Provider({ children }: { children: ReactNode }) {
     [sendFrame],
   );
 
+  // THE GATE'S SOUNDS. Only ever sent to gates that report CAP2_BEEP_CONFIG, one by one, so
+  // a v2 board or older firmware hears nothing about it. Success is the gate saying it back
+  // after the write, for the same reason as the detection distance below.
+  const beepGateIds = useMemo(
+    () => Object.keys(hw).map(Number).filter((id) => (hw[id].caps2 & CAP2_BEEP_CONFIG) !== 0),
+    [hw],
+  );
+  const beepGateIdsRef = useRef(beepGateIds);
+  beepGateIdsRef.current = beepGateIds;
+  const requestBeepSounds = useCallback(() => {
+    for (const id of beepGateIdsRef.current) sendFrame(buildBeep(id, BeepPattern.Report)).catch(() => {});
+  }, [sendFrame]);
+  const setBeepSound = useCallback(
+    async (event: number, sound: BeepSound): Promise<number[]> => {
+      const ids = beepGateIdsRef.current;
+      const seq = (beepWriteRef.current[event] = (beepWriteRef.current[event] ?? 0) + 1);
+      const writeAt = perfNow();
+      const left = () =>
+        ids.filter((id) => {
+          const h = beepHeardRef.current[`${id}:${event}`];
+          return !(h && h.at > writeAt && sameSound(h.sound, sound));
+        });
+      for (let attempt = 0; attempt < 3 && left().length; attempt++) {
+        try {
+          for (const id of left()) {
+            // A newer change to this sound owns it now: an older retry must not undo it.
+            if (beepWriteRef.current[event] !== seq) return [];
+            await sendFrame(buildSetParam(id, PARAM_BEEP_BASE + event, packSound(sound), true));
+          }
+        } catch {
+          return ids;
+        }
+        await waitFor(() => !left().length || beepWriteRef.current[event] !== seq, 1000, 50);
+      }
+      return left();
+    },
+    [sendFrame, waitFor],
+  );
+  const testBeep = useCallback(
+    (event: number, sound: BeepSound) => {
+      for (const id of beepGateIdsRef.current) sendFrame(buildTryBeep(id, event, sound)).catch(() => {});
+    },
+    [sendFrame],
+  );
+
   // DETECTION DISTANCE. ESP-NOW is unacked, and the gate that is not the bridge
   // only hears this through a relay, so success is decided by READING IT BACK: a
   // status from that gate that arrived after the write and carries the new value.
@@ -1509,6 +1596,11 @@ export function V2Provider({ children }: { children: ReactNode }) {
     finishBeep,
     cancelFinishBeep,
     setBuzzerEnabled,
+    beepGateIds,
+    beepSounds,
+    requestBeepSounds,
+    setBeepSound,
+    testBeep,
     setDetectionDistance,
     preview,
     setPreviewWanted,

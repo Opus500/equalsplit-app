@@ -83,6 +83,8 @@ export const CAP2_ARM = 0x10;
 export const CAP2_RANGE_PREVIEW = 0x20;
 /** GATE_INFO [10] carries GI2_TIMING (gate-g2-b5 on). */
 export const CAP2_TIMING_ACK = 0x40;
+/** Settable beeps, and a finish beep timed from the shared clock (gate-g2-b8 on, rev 3). */
+export const CAP2_BEEP_CONFIG = 0x80;
 
 /** GATE_INFO / STATUS_REPLY[10] flags. */
 export const GI_LOW_BATT = 0x01;
@@ -113,6 +115,12 @@ export enum BeepPattern {
   Finish = 2,
   Error = 3,
   Chirp = 4,
+  /** b8: followed by the finish instant (shared clock, u32); plays 1 s after it. */
+  FinishAt = 5,
+  /** b8: report every sound, one GATE_INFO each. */
+  Report = 7,
+  /** b8: this plus the event number, followed by a packed sound: play it, save nothing. */
+  Try = 16,
 }
 
 /** Speed of sound: 1 / 343 m/s = 2.915 ms per metre of distance from the buzzer. */
