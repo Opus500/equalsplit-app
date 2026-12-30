@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b11-lowbatt (b10 + low battery warning at 3.70 V)"
+#define FW_BUILD "gate-g2-b12-review (b11 + two run fixes)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)

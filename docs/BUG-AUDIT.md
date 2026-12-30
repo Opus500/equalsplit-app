@@ -171,7 +171,24 @@ one. The display may then not follow the app for that rep. Timing is not affecte
 
 The 60 s dim and 5 min off timers now have tests too: `oled-timers`, `oled-settings`.
 
+## Found in the review of b7 to b11 (fixed in g2-b12)
+| # | Fault | What it did | Since | Test |
+|---|---|---|---|---|
+| V1 | After a gate had shown a run from the app, the next button 2 run was still treated as the app's | No quiet beep at "release to start", and a finish beep still due from the app run was not cancelled | b7 | `beeps-b2-after-app` |
+| V2 | A gate that restarted between start and finish came back on a different clock | A button run could be saved as 0.000 s, or as about half an hour if the gates had been on for over 36 minutes. Now it shows "run timed out" and saves nothing | Before b6 | `off-mid-run-1` to `4` |
+
+If the gate that restarts is not the one keeping time, and it is back in step before the finish, the run is still
+timed (2 to 3 ms out in the simulator). Also checked, no fault found: a battery going low during a run (silent,
+time unchanged, warning after the finish beep; `battery-run`) and settings kept across a restart.
+
+With older gates: a v2-board gate on b6 or b7 does not play the finish and armed beeps for its partner, and any older
+build still has V2 when it is the gate you press the button on. Reflash both gates of a pair.
+
 ## Found and not fixed
+- App: for about 3 s after the time-keeping gate restarts, if it had been on for over 36 minutes, a nonsense long
+  split could be saved. The app has no upper limit on a split.
+- Continuous sets have no finish beep. A v2 gate that starts a button run gives its v3 partner no finish beep.
+- The gate never switches itself off on a low battery. Only the supply board can protect the cell.
 - B2 runs (Mode 2) do not wait for the sensors. Holding B2 wakes them, so they normally have the hold and the
   run to the first gate to do it in.
 - If a sensor slows or stops while a rep is already running, the app does not say so.

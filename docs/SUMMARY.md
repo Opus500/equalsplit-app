@@ -21,7 +21,7 @@ field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 |---|---|---|
 | `fix/gate-g1-a4` | `feature/video-stage3` | Firmware `gate-g1-a4`, the simulator, and `GATE-G1-A4.md`. No app changes |
 | `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 and a4 |
-| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b11-lowbatt`, the simulator, and every other document |
+| `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b12-review`, the simulator, and every other document |
 
 ## This round
 
@@ -53,11 +53,11 @@ From the last round: `V3-BRING-UP.md`, `APP-STATES.md`, `OTA-PLAN.md` and `GATE-
    - Time ordinary runs in every mode. Nothing else has changed.
 4. **The rest of steps 14–17** (outdoors, blocked gate, old app), before any App Store build.
 5. **New v3 boards:** `V3-BRING-UP.md`, once per board.
-6. **gate-g2-b11-lowbatt bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
+6. **gate-g2-b12-review bench test:** `GATE-V3-TEST.md`, starting with section 6b, then the b5 lines in section 5.
 
-## Since then: gate-g2-b5 to b8
+## Since then: gate-g2-b5 to b12
 Nothing is timed on a slow sensor any more. The app refuses to arm, says which gate, and offers Try again. B1 shows
-STARTING until both gates are at full speed. b6 plays every buzzer tone at 2000 Hz. b7 makes the power-on and armed beeps quiet, adds a loud "go" when button 2 is released, and moves the finish beep to a second after the finish, on the finish gate for app runs. b8 plays the finish beep on both gates, makes everything quiet except the go beeps and "set", and lets the app set the pitch, length and number of every beep. Flash b8 with the app from the same branch. Details: "Weak spots" in
+STARTING until both gates are at full speed. b6 plays every buzzer tone at 2000 Hz. b7 makes the power-on and armed beeps quiet, adds a loud "go" when button 2 is released, and moves the finish beep to a second after the finish, on the finish gate for app runs. b8 plays the finish beep on both gates, makes everything quiet except the go beeps and "set", and lets the app set the pitch, length and number of every beep. b9 moves the batteries clear of the run list on the display. b10 sets the battery percentage from a real run-down. b11 warns below 3.70 V. b12 fixes two faults in button runs. Flash b12 on both gates, with the app from the same branch. For a batch of boards use `BOARD-CHECKLIST.md`; coaches get `COACH-GUIDE.pdf`. Details: "Weak spots" in
 `BUG-AUDIT.md`.
 
 ## What I need you to decide

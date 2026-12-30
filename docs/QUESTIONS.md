@@ -42,3 +42,12 @@ not showing "blocked" while an athlete lines up.
 **10. If the gate that keeps time is swapped for another gate, the pair never syncs until both are restarted.** This is on every build.
 - **A. Leave it, and tell coaches to restart both gates after changing a pair.** The app shows "still syncing their clocks".
 - B. Let the pair choose a new time-keeper after 30 s of silence. It changes the clock rules, so it needs the full timing tests again.
+
+**11. What protects the cell on a v3 gate?** The board's parts list has no charger and no protection chip, and the
+firmware does not switch off on a low cell. So it all depends on the supply board and the cell.
+- **A. Before building 60, send the part number or a photo of the supply board and the cell.** Confirm it has over-charge, over-discharge and short-circuit protection, and which charger to use. `COACH-GUIDE.html` has a blank for the charger.
+- B. Use cells with their own protection circuit as well.
+
+**12. How are set numbers given out across about 30 pairs?** Two pairs on the same set number within radio range disturb each other.
+- **A. Ship every pair on Set 1, and change the second and third pair only for a coach who buys more than one.**
+- B. Number pairs 1, 2, 3, 1, 2, 3 in the factory. The coach must then pick the right set, and holding button 1 at power-on puts it back to 1.
