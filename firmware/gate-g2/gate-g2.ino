@@ -825,7 +825,8 @@ void v2ServiceButtons(unsigned long nowMs) {
     }
   }
   if (b2 && saState == SA_READY && (nowMs - v2B2PressMs) >= SA_M2_HOLD_MIN_MS) {
-    if (otherGateCount(nowMs) <= 1) saGo(SA_M2_HOLD);  // held long enough: release to start
+    // saMirror stays set after an app run has been shown: this run is the gate's own, so it beeps
+    if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_M2_HOLD); }   // held long enough: release to start
   }                                                    // (stray on channel → refuse, SETS-G1 §5)
   if (!b2 && v2B2Last && saState == SA_M2_HOLD) {      // release edge -> GO
     saOnB2Release();
