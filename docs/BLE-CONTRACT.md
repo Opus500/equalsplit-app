@@ -653,7 +653,7 @@ append; receivers read the v1 fields from a longer frame.
 | Op | Name | Payload | Behaviour |
 |---|---|---|---|
 | `0x38` | `ARM` | `armed:u8` | **Bridge only, not relayed.** A rep or set has been started in the app and has not ended (the app arms on start, disarms on finish or cancel; an open screen with nothing started is not armed). The app holds a beam-started rep until every g2 gate it uses has proved its sensor is at 250 Hz (see gate-g2-b5 below); a rest rep, whose start is the tap, starts at once. Partners learn it from the bridge's `GATE_INFO`, which expires with the bridge's liveness. Expires on the gate after 90 s without a refresh (the app refreshes every 30 s). |
-| `0x39` | `BEEP` | `target:u8, pattern:u8` | Feedback pattern (1 armed, 2 finish, 3 error, 4 chirp); obeys `BUZZER_ENABLE`. Relayed. |
+| `0x39` | `BEEP` | `target:u8, pattern:u8` | Feedback pattern (1 armed, 2 finish, 3 error, 4 power-on, 0 = drop a finish beep still waiting); obeys `BUZZER_ENABLE`. Relayed. Finish plays 1 s after the last crossing that gate saw, or at once if that is already past; a second copy within 1.5 s is ignored (b7). |
 | `0x3A` | `START_SIGNAL` | `target:u8, min_ms:u16, max_ms:u16` | "Set" tone, random wait in [min, max], "go" tone; `BUZZER_FIRED` stamped at the go onset with **flags bit0 = 1**. `max_ms` 0 cancels. Always sounds. Relayed. Rev 3 only. |
 
 **`SET_PARAM` additions** (own NVS namespace `eqx`; the a3 blob is untouched):
@@ -696,6 +696,15 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b7-beeps: quiet beeps, a "go" for button 2, and a late finish beep.** Still 2000 Hz. Quiet is 10% PWM
+duty, loud is 50%, and every step sets its own duty. Quiet: power-on (60 ms) and armed (80 ms; for button 2, when
+it says RELEASE TO START). Loud: button 2 released (300 ms), finish (two), low battery (three), error (400 ms), and
+the start signal. Nothing sounds at a crossing. A gate's own B1/B2 run beeps on the gate that shows the result, 1 s
+after the finish. For an app rep the app sends `BEEP` 1 to the start gate once armed, and `BEEP` 2 (twice, unacked
+link) to the gate that finished once the run is saved. The gate drops a waiting finish beep on any new arm, on
+either gate or in the app, and on `BEEP` 0, which the app sends when a run is discarded. The app sends no `BEEP` to
+a gate without the BUZZER capability bit.
 
 **gate-g2-b6: every tone is 2000 Hz.** No new frames. Sounds differ by rhythm: armed one short, finish two,
 low battery three, error one long; "set" is 100 ms (was 250) and "go" 300 ms. The random wait still starts
