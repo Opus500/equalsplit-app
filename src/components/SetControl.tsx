@@ -2,8 +2,8 @@
 // powered in one space, every gate advertises the same service, so a one-tap
 // connect can land on the wrong set's bridge. This gives (1) a prominent badge of
 // the set the phone is CURRENTLY controlling, and (2) a pre-connect picker that
-// reads the g1-a3 scan-response set byte (FF FF 0N) so you can choose Set 1/2/3
-// BEFORE connecting.
+// reads the g1-a3 scan-response set byte (FF FF 0N) so you can choose a set
+// BEFORE connecting. Sets 1-3 are always listed; higher ones when they are in range.
 //
 // It is also the app's ONE gate-connection control, having absorbed the ConnChip
 // that used to be copy-pasted into three screens: status dot, Connect (via
@@ -29,6 +29,7 @@ import type { Device } from 'react-native-ble-plx';
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
 import { scanForGatesWithData, stopScan } from '../ble/bleClient';
+import { pickerSets, setColor } from '../ble/sets';
 import { parseAdvSet } from '../ble/v2';
 import { CAP2_BATTERY } from '../ble/v2constants';
 import {
@@ -40,9 +41,6 @@ import {
 } from '../theme';
 
 type Found = { device: Device; name: string; set: number | null; rssi: number };
-
-const SET_COLORS: Record<number, string> = { 1: '#2563eb', 2: '#16a34a', 3: '#a855f7' };
-const setColor = (s: number | null | undefined) => (s ? SET_COLORS[s] ?? '#475569' : '#475569');
 
 export function SetControl({
   showSet = true,
@@ -288,7 +286,7 @@ function SetPickerModal({
           </Text>
 
           <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
-            {[1, 2, 3].map((n) => {
+            {pickerSets(items.map((it) => it.set)).map((n) => {
               const list = bySet[String(n)] ?? [];
               const has = list.length > 0;
               return (

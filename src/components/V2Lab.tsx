@@ -9,8 +9,14 @@
 import { useEffect } from 'react';
 import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { MAX_SETS } from '../ble/sets';
 import { useV2 } from '../ble/V2Provider';
 import { CAUTION, INTERACTIVE_SOFT, LIVE_FILL } from '../theme';
+
+// Four to a row, however many there are.
+const setRows = Array.from({ length: Math.ceil(MAX_SETS / 4) }, (_, r) =>
+  Array.from({ length: Math.min(4, MAX_SETS - r * 4) }, (_x, i) => r * 4 + i + 1),
+);
 
 export default function V2Lab() {
   const v2 = useV2();
@@ -68,11 +74,14 @@ export default function V2Lab() {
           WITHOUT a ready session — connected-only — so a solitary gate stranded
           on the wrong set can be rescued over BLE (the bare-gate recovery path). */}
       <Text style={styles.section}>radio set (g1) — persists, applies on power-cycle</Text>
-      <View style={styles.row}>
-        <Btn label="Set 1 (ch1)" onPress={() => v2.changeSet(1)} disabled={!v2.connected} />
-        <Btn label="Set 2 (ch6)" onPress={() => v2.changeSet(2)} disabled={!v2.connected} />
-        <Btn label="Set 3 (ch11)" onPress={() => v2.changeSet(3)} disabled={!v2.connected} />
-      </View>
+      {setRows.map((r) => (
+        <View key={r[0]} style={styles.row}>
+          {r.map((n) => (
+            <Btn key={n} label={`Set ${n}`} onPress={() => v2.changeSet(n)} disabled={!v2.connected} />
+          ))}
+        </View>
+      ))}
+      <Text style={styles.muted}>Set 4 and up need gate-g1-a5 or gate-g2-b13 on both gates.</Text>
       <View style={styles.row}>
         <Btn label="Restore defaults (recovery)" onPress={v2.restoreDefaults} disabled={!v2.connected} />
       </View>

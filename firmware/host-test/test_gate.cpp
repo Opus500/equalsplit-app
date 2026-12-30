@@ -114,9 +114,9 @@ static double clockErrMs(double now) { return (int32_t)(SHARED(B, UB) - SHARED(A
 int main(int argc, char** argv) {
   std::string s = argc > 1 ? argv[1] : "";
 #ifdef G1
-  if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
+  if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire sets"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal sets"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -350,6 +350,7 @@ int main(int argc, char** argv) {
     check("both sensors are back at 250 Hz within 500 ms of ARM", ta > 0 && tb > 0 && ta < 500e3 && tb < 500e3);
     disconnect(UA); runTo(UA.g.t + 5 * S); connect(UA); runTo(UA.g.t + 60 * S);
     check("an old app (never sends ARM) keeps both gates at 250 Hz", !UA.g.lunaLow && !UB.g.lunaLow);
+#ifndef G1        // battery, buzzer and bring-up commands: gate-g2 only
   } else if (s == "test-pass") {       // bring-up commands on a good pair of v3 boards
     pair(3); UA.g.dist = [](double) { return 180; }; runTo(12 * S);
     std::string o = say(UA, "test");
@@ -561,6 +562,7 @@ int main(int argc, char** argv) {
     runTo(UA.g.t + 2 * S); check("then goes back to normal", UA.g.renders > r);
     UA.g.oledAddr = 0x3D; expect("a display on the other address", say(UA, "OLED"), "set to 0x3D");
     UA.g.hasOled = false; expect("no display", say(UA, "OLED"), "FAIL: nothing answers");
+#endif
   } else if (s.rfind("third-gate", 0) == 0) {      // a spare gate on the same set is switched on mid-session
     boot(UA, a, "A", 1, 0, 12); boot(UB, b, "B", 9, 0.35 * S, -9); connect(UA); runTo(8 * S);
     write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,9, 2});       // both on 5 s heartbeats, as in a session
@@ -583,14 +585,29 @@ int main(int argc, char** argv) {
     auto before = UA.g.nvs; boot(UA, a, "A", 1, 0, 0); runTo(3 * S);
     check("2.5 m and Set 2, saved by a3, are kept", A::params.thresholdCm == 250 && A::bootedSetNumber == 2 && A::espnowChannel == 6);
     check("and starting up writes nothing to storage", UA.g.nvs == before);
+  } else if (s == "sets") {            // set numbers above 3 (docs/MORE-SETS.md)
+    pair(); connect(UA); runTo(6 * S);
+    auto ask = [&](int n) { write(UA, {0x36, 0xFF, 1, 9, 0, (uint8_t)n, (uint8_t)(n >> 8), 0, 0}); runTo(UA.g.t + 0.5 * S); };
+    check("a gate starts on Set 1", A::params.setNumber == 1 && B::params.setNumber == 1);
+    for (int n : {4, 8}) { ask(n); check("a Set 4 or Set 8 command is saved by both gates", A::params.setNumber == n && B::params.setNumber == n); }
+    for (int n : {0, SET_MAX + 1, 257, 260}) { ask(n); check("a set number it does not have is refused, not turned into another", A::params.setNumber == 8 && B::params.setNumber == 8); }
+    check("nothing moves until the restart", A::bootedSetNumber == 1 && A::espnowChannel == 1);
+    boot(UC, c, "A restarted", 9, UA.g.t, 5); check("no saved number: Set 1", C::bootedSetNumber == 1);
+    UC.g.nvs = UA.g.nvs; UC.g.notes.clear(); cur = &UC.g; C::setup(); connect(UC); runTo(UC.g.t + 3 * S);
+    check("after a restart it is on Set 8, which shares channel 6", C::bootedSetNumber == 8 && C::espnowChannel == 6);
+    const uint8_t want[] = {1, 6, 11, 1, 6, 11, 1, 6}; bool ok = true; for (int i = 0; i < 8; i++) ok &= A::setToChannel(i + 1) == want[i];
+    check("Sets 1-3 keep channels 1, 6, 11; 4-8 take turns on them", ok);
+    int hb = count(UC, 0x20, [](auto& f) { return f.size() == 9 && f[7] == 8 && f[8] == SET_MAX; });
+    check("its heartbeat carries the whole number and the highest it accepts", hb > 0 && hb == count(UC, 0x20, [](auto& f) { return f[6] == 9; }));
+    check("a set-1 pair next to it still counts two gates", (cur = &UA.g, A::otherGateCount(millis())) == 1);
   } else if (s == "wire") {            // the app and an a3 partner must not be able to tell
     pair(); connect(UA); runTo(8 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); runTo(UA.g.t + S);
     write(UA, {0x35, 0xFF}); runTo(UA.g.t + 0.2 * S); write(UA, {0x34, 1, 2, 3, 4}); runTo(UA.g.t + S); write(UA, {0x37, 0xFF, 1}); runTo(UA.g.t + S);
     UA.g.dist = breaks({UA.g.t + S}, 0.05 * S); UB.g.dist = breaks({UA.g.t + 3 * S}, 0.05 * S); runTo(UA.g.t + 5 * S);
     std::map<int, int> len; bool same = true; for (auto& x : UA.g.notes) { int t = x.d[0]; if (len.count(t) && len[t] != (int)x.d.size()) same = false; len[t] = (int)x.d.size(); }
-    std::map<int, int> a3 = {{0x01, 7}, {0x02, 7}, {0x20, 8}, {0x40, 9}, {0x41, 8}};
+    std::map<int, int> a3 = {{0x01, 7}, {0x02, 7}, {0x20, 9}, {0x40, 9}, {0x41, 8}};   // a5: one byte added to the heartbeat
     for (auto& k : len) printf("  type 0x%02X, %d bytes\n", k.first, k.second);
-    check("exactly a3's message types and lengths", same && len == a3);
+    check("a3's message types and lengths, plus the heartbeat's highest-set byte", same && len == a3);
     int fw = 0; for (auto& x : UA.g.notes) if (x.d[0] == 0x41) fw = x.d[6]; check("and a3's version number, 3", fw == 3);
   } else if (s == "ps-off-echo-lost") {   // the sensor leaves power saving at its 100 Hz default and its reply is not understood
     pair(); connect(UA); runTo(6 * S); write(UA, {0x38, 0}); runTo(40 * S); check("starts at 10 Hz", UA.g.lunaLow);

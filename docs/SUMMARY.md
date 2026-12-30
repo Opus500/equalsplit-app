@@ -22,6 +22,7 @@ field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 | `fix/gate-g1-a4` | `feature/video-stage3` | Firmware `gate-g1-a4`, the simulator, and `GATE-G1-A4.md`. No app changes |
 | `fix/detect-distance-audit` | `feature/detect-distance` | App fixes and app tests. Works with a3 and a4 |
 | `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b12-review`, the simulator, and every other document |
+| `feature/v3-more-sets` | `fix/gate-v3-audit` | That, plus set numbers 1 to 8: firmware `gate-g2-b13-sets8`. Not needed for one to three pairs. See `MORE-SETS.md` |
 
 ## This round
 
