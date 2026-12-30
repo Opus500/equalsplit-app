@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b10-battcurve (b9 + battery percent from a real run-down)"
+#define FW_BUILD "gate-g2-b11-lowbatt (b10 + low battery warning at 3.70 V)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -1857,7 +1857,7 @@ void battService(unsigned long nowMs) {
   battMv = (uint16_t)battEmaMv;
   uint8_t p = battPercentFromMv(battMv);
   if (battPct == 0xFF || p >= battPct + 2 || p + 2 <= battPct) battPct = p;   // 2% hysteresis
-  bool low = battLow ? (battMv < 3600) : (battMv < 3500);                      // 3.5 V on, 3.6 V off
+  bool low = battLow ? (battMv < 3800) : (battMv < 3700);                      // 3.7 V on, 3.8 V off
   if (low && !battLow) { buzzPlay(EV_LOWBAT, false); battLowBeepMs = nowMs; }
   else if (low && (nowMs - battLowBeepMs) > 600000UL && !timingActive(nowMs)) { buzzPlay(EV_LOWBAT, false); battLowBeepMs = nowMs; }
   if (low != battLow) lastInfoFlags = 0xFF;
