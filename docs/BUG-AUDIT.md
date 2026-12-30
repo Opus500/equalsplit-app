@@ -182,7 +182,7 @@ timed (2 to 3 ms out in the simulator). Also checked, no fault found: a battery 
 time unchanged, warning after the finish beep; `battery-run`) and settings kept across a restart.
 
 With older gates: a v2-board gate on b6 or b7 does not play the finish and armed beeps for its partner, and any older
-build still has V2 when it is the gate you press the button on. Reflash both gates of a pair.
+build still has V2 when it is the gate you press the button on. Reflash both gates of a pair. The field build a3, and a4, have V2 too: they have the same code and no fix.
 
 ## Found and not fixed
 - App: for about 3 s after the time-keeping gate restarts, if it had been on for over 36 minutes, a nonsense long

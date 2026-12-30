@@ -15,7 +15,7 @@ guide instead,** because none of this has been run on a real board yet.
    ```powershell
    $cli = "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
    $fqbn = "esp32:esp32:esp32:PartitionScheme=min_spiffs"
-   & $cli compile --fqbn $fqbn --output-dir C:\dev\g2-b12 firmware\gate-g2
+   & $cli compile --fqbn $fqbn --build-path C:\dev\g2-b12 firmware\gate-g2
    & $cli board list
    ```
 
