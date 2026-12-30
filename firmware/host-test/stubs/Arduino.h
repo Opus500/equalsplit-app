@@ -14,6 +14,7 @@ inline void pinMode(int p, int m) { cur->pinModeOf[p] = m; }
 inline int digitalRead(int p) { return cur->pin[p]; }
 inline void digitalWrite(int p, int v) { if (p == 25) cur->digitalWrites25.push_back(v); }
 inline bool ledcAttach(int, unsigned hz, int) { cur->ledcHz = (int)hz; return true; }
+inline unsigned ledcChangeFrequency(int, unsigned hz, int) { cur->ledcHz = (int)hz; cur->tunes++; if (cur->toneHz) cur->tunedLoud++; return hz; }
 inline bool ledcWrite(int, unsigned duty) { int hz = duty ? cur->ledcHz : 0; cur->toneHz = hz; cur->tones.push_back({cur->t, hz}); cur->duties.push_back((int)duty); return true; }
 inline unsigned ledcWriteTone(int, unsigned hz) { cur->toneHz = (int)hz; cur->tones.push_back({cur->t, (int)hz}); return hz; }
 inline void analogSetPinAttenuation(int, int) {}

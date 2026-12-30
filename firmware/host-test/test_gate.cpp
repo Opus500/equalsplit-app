@@ -88,18 +88,23 @@ static void expect(const char* what, const std::string& out, const char* want) {
 static bool shows(const Unit& u, const char* w) { for (auto& t : u.g.text) if (t == w) return true; return false; }
 static int bright(const Unit& u) { return !u.g.oledOn ? 0 : u.g.oledContrast; }   // 255 full, 8 dim, 0 off
 // every sound since `from`: when it started (ms after `from`), how long, how loud (duty)
-struct Snd { double at; int ms; int duty; };
+struct Snd { double at; int ms; int duty; int hz; };
 static std::vector<Snd> sounds(const Unit& u, double from) {
   std::vector<Snd> o; for (size_t i = 0; i < u.g.tones.size(); i++) if (u.g.tones[i].first >= from && u.g.duties[i]) {
     double end = i + 1 < u.g.tones.size() ? u.g.tones[i + 1].first : u.g.t;
-    o.push_back({(u.g.tones[i].first - from) / 1000, (int)((end - u.g.tones[i].first) / 1000 + 0.5), u.g.duties[i]}); }
+    o.push_back({(u.g.tones[i].first - from) / 1000, (int)((end - u.g.tones[i].first) / 1000 + 0.5), u.g.duties[i], u.g.tones[i].second}); }
   return o; }
 static void hear(const char* what, const std::vector<Snd>& v) {
-  printf("  %-24s", what); if (v.empty()) printf(" silent"); for (auto& x : v) printf(" [+%.0f ms: %d ms, duty %d]", x.at, x.ms, x.duty); printf("\n"); }
+  printf("  %-24s", what); if (v.empty()) printf(" silent"); for (auto& x : v) printf(" [+%.0f ms: %d ms, duty %d, %d Hz]", x.at, x.ms, x.duty, x.hz); printf("\n"); }
 static bool near_(double x, double want, double tol) { return std::fabs(x - want) <= tol; }
 static bool one(const std::vector<Snd>& v, int ms, int duty) { return v.size() == 1 && near_(v[0].ms, ms, 3) && v[0].duty == duty; }
 static bool finishTwo(const std::vector<Snd>& v, double at, double tol = 25) {
-  return v.size() == 2 && near_(v[0].at, at, tol) && near_(v[1].at - v[0].at, 180, 5) && near_(v[0].ms, 120, 3) && near_(v[1].ms, 120, 3) && v[0].duty == 511 && v[1].duty == 511; }
+  return v.size() == 2 && near_(v[0].at, at, tol) && near_(v[1].at - v[0].at, 180, 5) && near_(v[0].ms, 120, 3) && near_(v[1].ms, 120, 3) && v[0].duty == 102 && v[1].duty == 102; }
+// SET_PARAM 0x0010 + event for one gate; ms and count packed as the app does
+static std::vector<uint8_t> setSnd(uint8_t gate, uint8_t ev, uint32_t hz, uint32_t ms, uint32_t n) { uint32_t v = hz | (ms << 12) | (n << 22);
+  return {0x36, gate, 1, (uint8_t)(0x10 + ev), 0, (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)}; }
+static std::vector<uint8_t> finAt(uint8_t gate, uint32_t us) { return {0x39, gate, 5, (uint8_t)us, (uint8_t)(us >> 8), (uint8_t)(us >> 16), (uint8_t)(us >> 24)}; }
+static uint32_t lastBreak(const Unit& u, uint8_t gate) { for (size_t i = u.g.notes.size(); i--; ) { auto& d = u.g.notes[i].d; if (d[0] == 1 && d[1] == gate) return d[2] | d[3] << 8 | d[4] << 16 | (uint32_t)d[5] << 24; } return 0; }
 static Api a{A::setup, A::loop}, b{B::setup, B::loop}, c{C::setup, C::loop};
 static void pair(int rev = 2, double ppmA = 12, double ppmB = -9, double atB = 0.35 * S) { boot(UA, a, "A", 1, 0, ppmA, rev); boot(UB, b, "B", 2, atB, ppmB, rev); }
 // error of the two shared clocks against each other at one absolute instant, ms
@@ -111,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -385,19 +390,19 @@ int main(int argc, char** argv) {
           && heard[2].second.size() == 2 && heard[4].second.size() == 3;
     check("every sound plays", some); check("and every tone is 2000 Hz", pitch); check("and every sound ends silent", quiet);
     check("armed, finish, error and low battery have different rhythms", differ);
-  } else if (s == "beeps-b1") {        // button 1: quiet, silent at both crossings, two loud a second after
+  } else if (s == "beeps-b1") {        // button 1: silent at both crossings, then two on both gates a second after
     pair(3); runTo(6 * S); auto p = sounds(UA, 0); hear("power-on", p); check("power-on is one quiet beep", one(p, 60, 102));
     double t0 = UA.g.t; tapB1(UA); runTo(UA.g.t + 1 * S); p = sounds(UA, t0); hear("armed", p); check("armed is one quiet beep", one(p, 80, 102));
     double go = UA.g.t + 0.5 * S, fin = go + 2 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({fin}, 0.05 * S);
     runTo(fin + 4 * S); auto st = sounds(UA, go - 0.1 * S), f = sounds(UA, fin); hear("from the start crossing", st); hear("from the finish crossing", f);
     check("nothing sounds at the start, during the run, or at the finish", st.size() == 2);
-    check("two loud beeps start 1 s after the finish", finishTwo(f, 1000));
-    check("the other gate stays silent", sounds(UB, t0).empty());
+    check("two quiet beeps start 1 s after the finish", finishTwo(f, 1000)); auto o = sounds(UB, t0); hear("the other gate", o); auto of = sounds(UB, fin);
+    check("the other gate plays the same two, within 10 ms, and nothing else", o.size() == 2 && finishTwo(of, 1000) && near_(of[0].at, f[0].at, 10));
     check("the time is right (2.000 s within 7 ms)", abs((int)A::saSplitMs - 2000) <= 7);
     UA.g.dist = UB.g.dist = breaks({}, 1); tapB1(UA); runTo(UA.g.t + 1 * S); t0 = UA.g.t; tapB1(UA); runTo(UA.g.t + 1 * S);
-    p = sounds(UA, t0); hear("armed again", p); check("armed is still quiet after loud beeps", one(p, 80, 102));
+    p = sounds(UA, t0); hear("armed again", p); check("armed is one quiet beep every time", one(p, 80, 102));
     go = UA.g.t + 0.5 * S; UA.g.dist = breaks({go}, 0.05 * S); runTo(go + 34 * S); p = sounds(UA, go); hear("no finish", p);
-    check("a timeout is one long loud beep, as before", one(p, 400, 511) && near_(p[0].at, 30000, 30));
+    check("a timeout is one long quiet beep", one(p, 400, 102) && near_(p[0].at, 30000, 30));
   } else if (s == "beeps-b2") {        // button 2: the go is loud and long, and does not move its own stamp
     pair(3); runTo(6 * S); double t0 = UA.g.t; UA.g.pin[4] = 0; runTo(t0 + 1 * S); auto p = sounds(UA, t0); hear("held: release to start", p);
     check("ready to release is one quiet beep", one(p, 80, 102));
@@ -413,11 +418,11 @@ int main(int argc, char** argv) {
     pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
     auto run = [&](Unit& on) { UA.g.dist = UB.g.dist = breaks({}, 1); double go = UA.g.t + 1.2 * S; tapB1(on); UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 1.55 * S); return go + 1 * S; };
     auto reset = [&] { runTo(UA.g.t + 1 * S); A::saState = A::SA_READY; B::saState = B::SA_READY; write(UA, {0x38, 0}); runTo(UA.g.t + 5 * S); };
-    double f = run(UA); check("a result is waiting to beep", A::saState == A::SA_RESULT && A::finBeepPending); runTo(f + 3 * S); auto p = sounds(UA, f); hear("left alone", p); check("left alone it plays", finishTwo(p, 1000)); reset();
+    double f = run(UA); check("a result is waiting to beep", A::saState == A::SA_RESULT && A::finBeepPending); runTo(f + 3 * S); auto p = sounds(UA, f); hear("left alone", p); check("left alone it plays, on both", finishTwo(p, 1000) && finishTwo(sounds(UB, f), 1000)); reset();
     f = run(UA); tapB1(UA, 0.05); runTo(f + 3 * S); p = sounds(UA, f); hear("result dismissed", p); check("dismissing the result screen keeps it: the run was saved", finishTwo(p, 1000)); reset();
-    f = run(UA); A::saState = A::SA_READY; A::saBtnLockMs = 0; tapB1(UA, 0.05); runTo(f + 3 * S); p = sounds(UA, f); hear("armed again, same gate", p); check("a new arm on the same gate stops it", one(p, 80, 102)); reset();
-    f = run(UA); tapB1(UB, 0.05); runTo(f + 3 * S); p = sounds(UA, f); hear("armed on the other gate", p); check("so does one on the other gate", p.empty() && B::saState != B::SA_READY); reset();
-    f = run(UA); write(UA, {0x38, 1}); runTo(f + 3 * S); p = sounds(UA, f); hear("app starts a rep", p); check("so does a rep started in the app", p.empty()); reset();
+    f = run(UA); A::saState = A::SA_READY; A::saBtnLockMs = 0; tapB1(UA, 0.05); runTo(f + 3 * S); p = sounds(UA, f); hear("armed again, same gate", p); check("a new arm on the same gate stops it, on both", one(p, 80, 102) && sounds(UB, f).empty()); reset();
+    f = run(UA); tapB1(UB, 0.05); runTo(f + 3 * S); p = sounds(UA, f); hear("armed on the other gate", p); check("so does one on the other gate", p.empty() && one(sounds(UB, f), 80, 102) && B::saState != B::SA_READY); reset();
+    f = run(UA); write(UA, {0x38, 1}); runTo(f + 3 * S); p = sounds(UA, f); hear("app starts a rep", p); check("so does a rep started in the app", p.empty() && sounds(UB, f).empty()); reset();
     f = run(UB); write(UA, {0x38, 1}); runTo(f + 3 * S); p = sounds(UB, f); hear("the same, far gate", p); check("on the gate the phone is not connected to as well", p.empty()); reset();
     f = run(UB); write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(f + 3 * S); p = sounds(UB, f); hear("start signal", p); check("and a start signal", p.empty());
   } else if (s == "beeps-app") {       // app timing: the app sends BEEP, once saved, to the gate that finished
@@ -426,26 +431,56 @@ int main(int argc, char** argv) {
     auto p = sounds(UA, t0); hear("app arms", p); check("armed is one quiet beep on the start gate only", one(p, 80, 102) && sounds(UB, t0).empty());
     double go = UA.g.t + 1 * S, f = go + 2 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({f}, 0.05 * S);
     runTo(f + 0.2 * S); check("the gates beep nothing by themselves", sounds(UA, go).empty() && sounds(UB, go).empty());
-    write(UA, {0x38, 0}); write(UA, {0x39, 2, 2}); runTo(UA.g.t + 0.12 * S); write(UA, {0x39, 2, 2}); runTo(f + 4 * S);
-    p = sounds(UB, f); hear("finish gate", p); check("two loud beeps on the finish gate, 1 s after the crossing", finishTwo(p, 1000)); check("the start gate stays silent", sounds(UA, go).empty());
-    double q = UA.g.t; write(UA, {0x39, 2, 2}); runTo(q + 0.12 * S); write(UA, {0x39, 2, 2}); runTo(q + 2 * S); p = sounds(UB, q); hear("saved late", p); check("a save slower than 1 s beeps at once, and only once", finishTwo(p, 0));
+    write(UA, {0x38, 0}); uint32_t us = lastBreak(UA, 2); for (int k = 0; k < 2; k++) { write(UA, finAt(1, us)); write(UA, finAt(2, us)); runTo(UA.g.t + 0.12 * S); } runTo(f + 4 * S);
+    p = sounds(UB, f); hear("finish gate", p); auto q1 = sounds(UA, f); hear("start gate", q1); check("two quiet beeps on both gates together, 1 s after the crossing", finishTwo(p, 1000) && finishTwo(q1, 1000) && near_(p[0].at, q1[0].at, 10));
+    for (int k = 0; k < 2; k++) { write(UA, finAt(1, us - 9)); write(UA, finAt(2, us - 9)); runTo(UA.g.t + 0.12 * S); } double z = UA.g.t - 0.24 * S; runTo(z + 3 * S); check("saved late: both beep at once, and only once", finishTwo(sounds(UA, z), 0) && finishTwo(sounds(UB, z), 0));
+    double q = UA.g.t; write(UA, {0x39, 2, 2}); runTo(q + 0.12 * S); write(UA, {0x39, 2, 2}); runTo(q + 2 * S); p = sounds(UB, q); hear("the b7 app, late", p); check("the b7 app still beeps the finish gate, once", finishTwo(p, 0));
     UB.g.dist = breaks({UA.g.t + 0.1 * S}, 0.05 * S); q = UA.g.t; runTo(q + 0.3 * S); write(UA, {0x39, 2, 2}); runTo(q + 0.6 * S); write(UA, {0x39, 2, 0}); runTo(q + 3 * S);
     check("a discarded run is silent", sounds(UB, q).empty());
     UB.g.dist = breaks({UA.g.t + 0.1 * S}, 0.05 * S); q = UA.g.t; runTo(q + 0.3 * S); write(UA, {0x39, 2, 2}); runTo(q + 0.9 * S); write(UA, {0x38, 1}); runTo(q + 3 * S);
     check("and so is one when the next rep has been started", sounds(UB, q).empty());
   } else if (s == "beeps-off") {       // the setting silences feedback, never the start signal
     pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); write(UA, {0x36, 0xFF, 1, 0x0A, 0x00, 0,0,0,0}); runTo(UA.g.t + 3 * S);
-    check("the setting reached both gates", !A::xp.buzzerEnable && !B::xp.buzzerEnable); double t0 = UA.g.t; tapB1(UA); runTo(UA.g.t + 1 * S);
+    check("the setting reached both gates", !A::xp.buzzerEnable && UB.g.nvs["eqx/buz"] == std::vector<uint8_t>{0}); double t0 = UA.g.t; tapB1(UA); runTo(UA.g.t + 1 * S);
     double go = UA.g.t; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 4 * S); check("the run was timed", A::saState == A::SA_RESULT);
     tapB1(UA); runTo(UA.g.t + 1 * S); UA.g.pin[4] = 0; runTo(UA.g.t + 0.6 * S); UA.g.pin[4] = 1; runTo(UA.g.t + 1 * S); check("button 2 started a run", A::saState == A::SA_M2_RUN1);
-    write(UA, {0x39, 1, 1}); write(UA, {0x39, 1, 2}); write(UA, {0x39, 2, 2}); runTo(UA.g.t + 2 * S); check("no sound from either gate", sounds(UA, t0).empty() && sounds(UB, t0).empty());
+    write(UA, {0x39, 1, 1}); write(UA, {0x39, 1, 2}); write(UA, {0x39, 2, 2}); runTo(UA.g.t + 2 * S); write(UA, finAt(1, 5)); write(UA, finAt(2, 5)); runTo(UA.g.t + 2 * S); check("no sound from either gate", sounds(UA, t0).empty() && sounds(UB, t0).empty());
     t0 = UA.g.t; write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(UA.g.t + 4 * S); auto p = sounds(UA, t0); hear("start signal", p); check("set and go still sound, both loud", p.size() == 2 && near_(p[0].ms, 100, 3) && near_(p[1].ms, 300, 3) && p[0].duty == 511 && p[1].duty == 511);
   } else if (s == "beeps-rev2") {      // an older board never makes a sound, or remembers one
     pair(2); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S); size_t w = UA.g.digitalWrites25.size();
     tapB1(UA); double go = UA.g.t + 1 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 1.5 * S);
     check("the run is timed", A::saState == A::SA_RESULT && abs((int)A::saSplitMs - 1000) <= 7); check("no finish beep is waiting", !A::finBeepPending);
-    tapB1(UA); runTo(UA.g.t + 1 * S); UA.g.pin[4] = 0; runTo(UA.g.t + 0.6 * S); UA.g.pin[4] = 1; for (uint8_t k = 0; k < 5; k++) { write(UA, {0x39, 0xFF, k}); runTo(UA.g.t + 1.6 * S); }
-    check("the PWM is never touched and GPIO25 never moves", UA.g.tones.empty() && UB.g.tones.empty() && UA.g.digitalWrites25.size() == w);
+    tapB1(UA); runTo(UA.g.t + 1 * S); UA.g.pin[4] = 0; runTo(UA.g.t + 0.6 * S); UA.g.pin[4] = 1; write(UA, setSnd(0xFF, 1, 3000, 500, 4)); write(UA, finAt(0xFF, 5)); write(UA, {0x39, 0xFF, 7}); write(UA, {0x39, 0xFF, 17, 0xD0, 0x07, 0x05, 0}); for (uint8_t k = 0; k < 5; k++) { write(UA, {0x39, 0xFF, k}); runTo(UA.g.t + 1.6 * S); }
+    check("the PWM is never touched and GPIO25 never moves", UA.g.tones.empty() && UB.g.tones.empty() && UA.g.tunes == 0 && UA.g.digitalWrites25.size() == w);
+    bool cap = false; int bad = 0; for (auto& x : UA.g.notes) if (x.d[0] == 0x22) { if (x.d.size() != 11) bad++; if (x.d[4] & 0x80) cap = true; }
+    check("its messages are the same length as before, and offer no beep settings", !bad && !cap); check("and nothing about sounds is stored", !UA.g.nvs.count("eqx/snd") && !UB.g.nvs.count("eqx/snd"));
+  } else if (s == "beeps-set") {       // the app's settings: taken, reported, saved, used with no phone, refused mid-run
+    pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
+    auto told = [&](uint8_t gate, int ev) { uint32_t v = 0; for (auto& x : UA.g.notes) if (x.d[0] == 0x22 && x.d.size() == 16 && x.d[2] == gate && x.d[11] == ev) v = x.d[12] | x.d[13] << 8 | x.d[14] << 16 | (uint32_t)x.d[15] << 24; return v; };
+    auto val = [](uint32_t hz, uint32_t ms, uint32_t n) { return hz | (ms << 12) | (n << 22); };
+    UA.g.notes.clear(); write(UA, {0x39, 1, 7}); write(UA, {0x39, 2, 7}); runTo(UA.g.t + 0.6 * S); bool all = true; for (int g = 1; g <= 2; g++) for (int e = 0; e < 8; e++) if (!told(g, e)) all = false;
+    check("asked, both gates report all eight sounds within 0.6 s", all && told(2, 3) == val(2000, 120, 2)); check("setting nothing stores nothing", !UA.g.nvs.count("eqx/snd"));
+    double t0 = UA.g.t; write(UA, setSnd(1, 1, 1000, 30, 5)); write(UA, setSnd(2, 1, 1000, 30, 5)); write(UA, setSnd(1, 3, 4000, 1000, 1)); write(UA, setSnd(2, 3, 4000, 1000, 1)); runTo(t0 + 0.2 * S);
+    check("each change is reported back within 0.2 s, by both", told(1, 3) == val(4000, 1000, 1) && told(2, 3) == val(4000, 1000, 1)); check("and is silent", sounds(UA, t0).empty());
+    write(UA, setSnd(1, 2, 999, 300, 1)); write(UA, setSnd(1, 2, 2000, 20, 1)); write(UA, setSnd(1, 2, 2000, 300, 6)); write(UA, setSnd(1, 2, 2000, 300, 0)); runTo(UA.g.t + 0.2 * S); check("out-of-range values are refused", A::soundPack(A::evSound[2]) == val(2000, 300, 1));
+    write(UA, setSnd(1, 2, 3000, 200, 2)); runTo(UA.g.t + 0.2 * S); t0 = UA.g.t; auto v = setSnd(1, 0, 1500, 200, 2); write(UA, {0x39, 1, 16 + 2, v[5], v[6], v[7], v[8]}); runTo(t0 + 1 * S);
+    auto p = sounds(UA, t0); hear("test, unsaved values", p); check("a test plays the values it is given, at that sound's loudness, and saves nothing", p.size() == 2 && p[0].hz == 1500 && p[0].duty == 511 && near_(p[0].ms, 200, 3) && A::evSound[2].hz == 3000);
+    disconnect(UA); power(UB); UC.g.nvs = UA.g.nvs; double cb = UA.g.t; UA.g.nvs.clear(); power(UA); UC.g.pin[32] = 1; boot(UC, c, "A again", 1, cb, 0, 3); runTo(cb + 4 * S);
+    check("they survive a power cycle", C::soundPack(C::evSound[1]) == val(1000, 30, 5) && C::soundPack(C::evSound[3]) == val(4000, 1000, 1) && C::soundPack(C::evSound[2]) == val(3000, 200, 2));
+    C::saState = C::SA_ARMED; cur = &UC.g; C::saState = C::SA_READY; C::saMirror = false; t0 = UC.g.t; C::saGo(C::SA_ARMED); runTo(t0 + 0.75 * S); p = sounds(UC, t0); hear("armed, no phone", p);
+    check("button timing uses them: five of 30 ms at 1000 Hz, quiet", p.size() == 5 && p[0].hz == 1000 && p[4].hz == 1000 && p[0].duty == 102 && near_(p[4].ms, 30, 3));
+  } else if (s == "beeps-signal") {    // start signal with other sounds; and nothing is taken mid-run
+    pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
+    write(UA, setSnd(1, 6, 1200, 200, 3)); write(UA, setSnd(1, 7, 3500, 500, 2)); runTo(UA.g.t + 0.3 * S);
+    double t0 = UA.g.t; UA.g.notes.clear(); write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(t0 + 5 * S); auto p = sounds(UA, t0); hear("set, go", p);
+    check("three set beeps, the full 1.5 s pause after the last, then two go", p.size() == 5 && p[2].hz == 1200 && p[3].hz == 3500 && p[3].duty == 511 && near_(p[3].at - p[2].at - 200, 1500, 5) && near_(p[4].ms, 500, 3));
+    uint32_t go = 0; double at = 0; int n = 0; for (auto& x : UA.g.notes) if (x.d[0] == 3) { n++; go = x.d[2] | x.d[3] << 8 | x.d[4] << 16 | (uint32_t)x.d[5] << 24; }
+    at = localUs(UA.g, t0 + p[3].at * 1000) + (uint32_t)A::clkOffset; printf("  go stamped %.3f ms from its first sound\n", (int32_t)(go - (uint32_t)at) / 1000.0);
+    check("go is stamped once, within 0.1 ms of its first sound", n == 1 && std::fabs((int32_t)(go - (uint32_t)at) / 1000.0) < 0.1); check("the pitch never changes while a sound is playing", UA.g.tunedLoud == 0);
+    t0 = UA.g.t; write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(t0 + 0.3 * S); write(UA, {0x3A, 1, 0, 0, 0, 0}); double cx = UA.g.t; runTo(t0 + 4 * S); p = sounds(UA, cx + 0.02 * S); check("cancel during the set beeps stops them and the go", p.empty() && UA.g.toneHz == 0);
+    write(UA, {0x38, 1}); runTo(UA.g.t + 0.5 * S); auto nv = UA.g.nvs; t0 = UA.g.t; write(UA, setSnd(1, 1, 1100, 700, 1)); auto v = setSnd(1, 1, 1100, 700, 1); write(UA, {0x39, 1, 17, v[5], v[6], v[7], v[8]}); runTo(UA.g.t + 0.5 * S);
+    check("mid-run a change and a test are both refused: no sound, no flash write", A::evSound[1].hz == 2000 && UA.g.nvs == nv && sounds(UA, t0).empty());
+    write(UA, {0x38, 0}); runTo(UA.g.t + 0.5 * S); write(UA, {0x36, 1, 1, 0x16, 0, 0, 0, 0, 0}); runTo(UA.g.t + 0.2 * S); check("0 puts one sound back to its default", A::evSound[6].hz == 2000 && A::evSound[6].n == 1 && A::evSound[7].hz == 3500);
   } else if (s == "test-battery") {
     pair(2); runTo(6 * S); expect("a board still set to rev 2 says so", say(UA, "BATT"), "HWREV 3");
     UC.g.battPinMv = 1950; boot(UC, c, "C", 3, UA.g.t, 0, 3); runTo(UC.g.t + 1 * S);

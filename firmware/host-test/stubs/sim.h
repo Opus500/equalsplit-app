@@ -55,7 +55,7 @@ struct GateSim {
   bool hasOled = true; int oledAddr = 0x3C; int oledOffCount = 0; int renders = 0;
   bool oledOn = true; int oledContrast = 255; std::vector<std::string> text;   // what the panel shows
   // buzzer
-  int toneHz = 0, ledcHz = 0; std::vector<std::pair<double,int>> tones; std::vector<int> duties; std::vector<int> digitalWrites25;
+  int toneHz = 0, ledcHz = 0; std::vector<std::pair<double,int>> tones; std::vector<int> duties; int tunes = 0, tunedLoud = 0; std::vector<int> digitalWrites25;
   // radio / BLE
   std::deque<Radio> air; double loss = 0;
   void (*recv)(const struct esp_now_recv_info_t*, const uint8_t*, int) = nullptr;
