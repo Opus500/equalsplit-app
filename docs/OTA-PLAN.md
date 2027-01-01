@@ -1,6 +1,11 @@
 # Plan: updating gates from the app
 
-A plan only. Nothing is built. The decisions it needs are in `QUESTIONS.md`, question 8.
+**The gate's half is built** (steps 1 to 8 and 12), in `gate-g2-b16-update`. Next is the bench test, step 13:
+`GATE-UPDATE-TEST.md`. The app's half, steps 9 to 11, is not built. Messages: `BLE-CONTRACT.md`, section 20. Key: `SIGNING-KEY.md`.
+
+Changed while building: the signature covers a short description of the file (version, board, size, checksum) and is
+checked **before** anything is written, so a stranger cannot even spoil the spare half. Blocks are written and checked by
+our own small piece of code, because the toolchain's Update library skips the signature silently if one build flag is missing.
 
 ## Recommendation
 Send the new firmware over the Bluetooth link the app already has, one gate at a time, into the spare

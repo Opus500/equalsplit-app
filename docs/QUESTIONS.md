@@ -31,7 +31,8 @@ My pick is first in each. Questions 1 and 3 come first; question 2 is answered.
 - **A. Leave it.** It mostly cancels out in a split.
 - B. Correct for it. Slightly tighter, but it touches the timing path and needs the full ball-drop test again.
 
-**8. Gate updates from the app (`OTA-PLAN.md`).**
+**8. Gate updates from the app (`OTA-PLAN.md`).** Decided: build it, you hold the key, and a gate with no battery reading asks
+the coach to confirm. The gate's half is built (`gate-g2-b16-update`); the app's half is not.
 - Build it? **A. Yes, after the gate-v3 bench test,** in the same USB flash that moves field gates to g2. B. Not now.
 - Who holds the signing key? **A. You, with two backups.** B. A build service.
 - Gates with no battery reading: **A. ask the coach to confirm they are charged.** B. Do not allow updates.

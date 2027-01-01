@@ -24,6 +24,7 @@ field build a3, `feature/detect-distance` and `feature/gate-v3` are unchanged.
 | `fix/gate-v3-audit` | `feature/gate-v3` | The same app fixes, firmware `gate-g2-b12-review`, the simulator, and every other document |
 | `feature/ui-cleanup-mode2` | `fix/gate-v3-audit` | Screen cleanup, Mode 2 from the phone, Quick start, firmware `gate-g2-b15-starts`. See `MODE2-PLAN.md` |
 | `feature/v3-more-sets` | `fix/gate-v3-audit` | That, plus set numbers 1 to 8: firmware `gate-g2-b13-sets8`. Not needed for one to three pairs. See `MORE-SETS.md` |
+| `feature/gate-ota` | both of the above | **The build for the 60 boards:** firmware `gate-g2-b16-update`, b15 plus 8 sets plus the gate's half of updates from the phone. See `GATE-UPDATE-TEST.md` and `SIGNING-KEY.md` |
 
 ## This round
 

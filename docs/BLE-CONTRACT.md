@@ -610,7 +610,7 @@ g1 only wires reserved space (param `0x0009`, caps bits 4–7).
 
 ## 19. g2 additions (v3 board) — additive only
 
-Firmware `gate-g2` (`fw_ver` 4, 5 from b14, 6 from b15; `proto_ver` stays 2). **No existing frame changes layout or
+Firmware `gate-g2` (`fw_ver` 4, 5 from b14, 6 from b15, 7 from b16; `proto_ver` stays 2). **No existing frame changes layout or
 meaning.** Everything below is either a new type byte (ignored by a3 firmware's
 `default: break` and by the pre-g2 app parser, which returns null for unknown types) or bytes
 appended after a frame's frozen length (the app parser checks *minimum* lengths). Proven against
@@ -697,6 +697,15 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b16-update: updates from the phone, and sets 1 to 8.** `fw_ver` **7**. b15 plus b13's set numbers.
+- A new characteristic takes updates: section 20. Nothing that existed changes.
+- `GATE_INFO [10] flags2`: bit2 `CAN_UPDATE`, always set; bit3 `UPDATING`, while updating or on trial.
+- While `UPDATING` the gate also sets `LUNA_WAKING`, sends no beam events, and ignores `ARM` 1, `RUN_HINT` 1, a start and
+  `BUZZER_FIRE`. Older apps and g2 partners already hold a run until `LUNA_WAKING` clears. An a3 partner does not know:
+  a run it starts alone gets no finish and times out. Nor does a `gate-g1` say that it is armed,
+  so an update is not refused because of a run armed with a `gate-g1`'s own button.
+- Serial: `UPDATE?`.
 
 **gate-g2-b15-starts: the app decides the beeps of a start.** `fw_ver` **6**. Built on b14; no 8 sets either. A new
 kind of start needs only an app that sends a different list. Everything b14 and older apps send works as before.
@@ -785,3 +794,54 @@ when "set" ends.
   Version stays 1 (an append). Derived from the detection state, so it works at 10 Hz. It changes
   nothing about timing and clears with the next clear.
 - Detection itself is unchanged: `0 < distance <= cutoff`.
+
+---
+
+## 20. Updates from the phone (gate-g2-b16 on)
+
+Code: `firmware/gate-g2/gate_update.h`. A working sender: `firmware/tools/gate_update.py`. Plan and reasons: `OTA-PLAN.md`.
+
+**Characteristic `7E5D0006-9A1B-4C2D-8E3F-1A2B3C4D5E6F`**, WRITE, WRITE WITHOUT RESPONSE, NOTIFY. Only the connected gate
+takes these, and it never passes them on: each gate is connected to in turn. An iPhone that knew the gate before b16
+may need Bluetooth switched off and on to see it (to be checked on a phone).
+
+The phone writes:
+```
+BEGIN   [0] 0x01 [1] bit0 "charged", confirmed by the coach [2..77] description [78..141] signature   (142 bytes)
+DATA    [0] 0x02 [1..4] position (u32 LE) [5..] bytes              without response; 252 bytes at most in all
+FINISH  [0] 0x03
+CANCEL  [0] 0x04
+GO_BACK [0] 0x05     switch to the version in the other half
+ASK     [0] 0x06
+```
+The gate answers every one but DATA, and DATA every 2 KB written, with one frame:
+```
+[0] 0x81 [1] state [2] why [3..6] next byte wanted [7..10] size                                       (11 bytes)
+[11] last result [12] health bits, if it went back [13] bit0 there is a previous version, bit1 running
+     from the second half [14] fw_ver [15..46] build name, zero filled              (47 bytes, except progress)
+```
+- `state`: 0 idle, 1 receiving, 2 restarting, 3 new version on trial.
+- `why`: 0 ok, 1 something is timing, 2 battery under 30%, 3 no battery reading (send BEGIN with bit0 once the coach
+  confirms), 4 on trial or restarting, 5 bad request, 6 other board, 7 too big, 8 signature, 9 flash, 10 a block was
+  lost (send on from `next`), 11 not all arrived, 12 damaged, 13 cancelled, 14 quiet for 2 minutes, 15 no previous version.
+- `last result`: 0 none, 1 accepted, 2 went back by itself, 3 went back by hand. Health bits: 1 settings, 2 sensor,
+  4 radio, 8 Bluetooth, 0x80 restarted or hung.
+
+**Description, 76 bytes:** `"EQU1"`, board (2 = gate-g2), fw_ver, two zeros, size u32 LE, SHA-256 of the program,
+build name (32, zero filled). **Signature:** ECDSA P-256 over the SHA-256 of those 76 bytes, r then s, 32 bytes each.
+**File `.eqfw`:** `"EQFW0001"`, description, signature, program. Made by `scripts/gate-sign.mjs`.
+
+**Sending.** BEGIN, wait for state 1, then DATA from `next`, in order, never more than 6000 bytes past the last `next`
+heard. Nothing heard for 3 s: ASK, and go on from `next`. After a lost link: connect, send the same BEGIN, go on from
+`next`. At the end FINISH; state 2 means it has been checked and the gate restarts within a second.
+
+Send BEGIN once per connection and wait 30 s for the answer. An answer does not say which question it is for, so after
+a repeat a late refusal can be taken for the answer about the next file.
+
+**Trial.** The new version is accepted after 30 s if the settings read the same as before, the sensor is at full speed
+(if it was before), a radio frame has gone out and Bluetooth is advertising. Not by 60 s, or hung for 90 s, or
+restarted for any reason before it is accepted: the old version runs again, and says so.
+
+**Rules for later versions.** The record in NVS `upd`/`rec` and the meaning of saved settings never change, because the
+old version must still read them. `flags2`, `why` and `result` only gain values. The partition layout and bootloader
+cannot change this way.

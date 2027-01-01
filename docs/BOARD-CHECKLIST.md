@@ -10,18 +10,21 @@ guide instead,** because none of this has been run on a real board yet.
 2. **Wall mark.** A light wall, with a line on the bench 1.00 m from it for the front of the sensor.
 3. **Known-good parts.** One supply board and cell, sensor, cable and display that you know work. If a board
    fails, swap these in first. That tells you whether the board or the part is bad.
-4. **Compile once.** In PowerShell, in the project folder on branch `feature/ui-cleanup-mode2`:
+4. **The signing key.** `SIGNING-KEY.md` is done, and both backups have passed their check. `GATE-UPDATE-TEST.md` has passed
+   on a bench gate. Without these, do not flash the batch: a board with no key, or the wrong one, needs a cable for
+   every later fix.
+5. **Compile once.** In PowerShell, in the project folder on branch `feature/gate-ota`:
 
    ```powershell
    $cli = "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
    $fqbn = "esp32:esp32:esp32:PartitionScheme=min_spiffs"
-   & $cli compile --fqbn $fqbn --build-path C:\dev\g2-b15 firmware\gate-g2
+   & $cli compile --fqbn $fqbn --build-path C:\dev\g2-b16 firmware\gate-g2
    & $cli board list
    ```
 
    The last line shows the adapter's COM port. Uploading from here skips the compile for every board. It uses Minimal
    SPIFFS and does not erase the saved settings. (The Arduino IDE also works: Minimal SPIFFS, Erase All Flash **Disabled**.)
-5. **Serial Monitor:** 115200, line ending **Newline**. Close it before each upload, because only one program can use the port.
+6. **Serial Monitor:** 115200, line ending **Newline**. Close it before each upload, because only one program can use the port.
 
 ## B. Each board
 
@@ -35,9 +38,10 @@ the board in the reject tray with the step number on a sticker, and take the nex
 | 3 | **Power on, sensor and display unplugged.** Measure Battery1 pin 2, then PROG1 pin 2, both to GND. Touch U2 | 4.75–5.2 V, then 3.20–3.40 V. U2 not hot |
 | 4 | Power off. Fit sensor, display, buzzer. Connect the adapter (GND to pin 1, its RX to pin 3, its TX to pin 4, **pin 2 empty**). Power on | |
 | 5 | **Flash.** Hold Boot, tap Reset, let go of Boot, then run the upload line below. Tap Reset after | The upload ends without an error |
-| 6 | Open the Serial Monitor. Send `HWREV 3` | It restarts: `gate-g2-b15-starts`, `hw rev 3 (NVS)`, one quiet beep |
+| 6 | Open the Serial Monitor. Send `HWREV 3` | It restarts: `gate-g2-b16-update`, `hw rev 3 (NVS)`, one quiet beep |
 | 7 | **Calibrate.** Measure the cell, Battery1 pin 1 to 3. Send `BATTCAL` and that number in millivolts, for example `BATTCAL 3987` | `PASS` |
 | 8 | Wait 10 s, then send `TEST` | `TEST: ALL PASS` |
+| 8b | Send `UPDATE?` | `PASS`, and `key=` is the number on your key card |
 | 9 | Send `BUZZ`, then `OLED`, then `BTN` (press each button once) | Three clean beeps. No dark lines or dots. `BTN PASS` |
 | 10 | Sensor on the 1.00 m line. Send `WATCH`. Put a hand in at half a metre, then take it away | `dist_cm` 90–110 and steady. `BROKEN`, then `clear` |
 | 11 | Press button 1 to put it back to the ready screen if it armed. Turn the gate off and on | The version line again, still `hw rev 3` |
@@ -46,7 +50,7 @@ the board in the reject tray with the step number on a sticker, and take the nex
 Upload line for step 5, with your COM port:
 
 ```powershell
-& $cli upload --fqbn $fqbn --input-dir C:\dev\g2-b15 -p COM5
+& $cli upload --fqbn $fqbn --input-dir C:\dev\g2-b16 -p COM5
 ```
 
 If the upload stops part way, repeat step 5 with `UploadSpeed=115200` added: `--fqbn "$fqbn,UploadSpeed=115200"`.
