@@ -39,3 +39,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# gate updates: signed files and the tools' leftovers
+*.eqfw
+__pycache__/
