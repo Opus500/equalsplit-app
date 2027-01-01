@@ -25,12 +25,16 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b16-dev (b15 + b13, not for flashing)"
+#ifndef EQ_BAD_VERSION
+#define FW_BUILD "gate-g2-b16-update (b15 + 8 sets + updates from the phone)"
+#else
+#define FW_BUILD "gate-g2-BAD-for-the-bench (must go back by itself)"
+#endif
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
-// b13 is the 8-set build on feature/v3-more-sets. b14 and b15 do not contain it.
-// PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
+// b13 is the 8-set build, which b14 and b15 do not contain. b16 has both, and updates.
+// PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for updates, 128 KB SPIFFS), from
 // partitions.csv beside this file - the core copies it over whatever the IDE menu
 // says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the
 // default table, so HWREV and every setting survive the switch, provided "Erase All
@@ -52,6 +56,15 @@
 #include <NimBLEDevice.h>  // "NimBLE-Arduino"
 #include <esp_sleep.h>       // g2: was this boot a B1 wake?
 #include <driver/rtc_io.h>   // g2: pull-up on the B1 wake pin during deep sleep
+#include <esp_ota_ops.h>     // g2-b16: updates from the phone (gate_update.h)
+#include <esp_partition.h>
+#include <esp_timer.h>
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/sha256.h>
+struct UpdKeep;              // the IDE writes its list of functions here, above gate_update.h
+#ifndef EQ_SIM
+#include "update_key.h"      // who may sign one
+#endif
 
 // ESP-NOW peers must share ONE WiFi channel; a broadcast only reaches same-channel
 // gates. Also disable modem-sleep: passive broadcast RX needs the radio awake
@@ -78,9 +91,10 @@ static uint8_t setToChannel(uint8_t s) {
 }
 
 // ===================== v2 wire constants (FROZEN, §5) =======================
-#define V2_FW_VER 6   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
+#define V2_FW_VER 7   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
                       // 5: START_SIGNAL with "on your marks", GATE_RUN, a ninth sound.
                       // 6: START_BEEPS, and commands of up to CMD_BYTES_MAX bytes.
+                      // 7: updates from the phone, and set numbers 1-8.
 // Events 0x01-0x0F
 #define V2_BEAM_BREAK    0x01
 #define V2_BEAM_CLEAR    0x02
@@ -176,11 +190,14 @@ static uint8_t setToChannel(uint8_t s) {
 #define GI2_BLOCKED    0x01   // the beam has read broken for BLOCKED_HOLD_MS: something is in front
 #define GI2_TIMING     0x02   // this gate knows a run is armed or running here or on a partner, so its
                               // sensor will not slow down: the proof an arm waits for
+#define GI2_CAN_UPDATE 0x04   // takes updates over UUID_UPDATE (b16 on)
+#define GI2_UPDATING   0x08   // updating, or a new version is on trial: this gate cannot time now
 
 // ===================== GATT (end-state, §3) =================================
 #define UUID_SERVICE  "7E5D0001-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
 #define UUID_COMMAND  "7E5D0002-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
 #define UUID_EVENT    "7E5D0003-9A1B-4C2D-8E3F-1A2B3C4D5E6F"
+#define UUID_UPDATE   "7E5D0006-9A1B-4C2D-8E3F-1A2B3C4D5E6F"   // g2-b16: gate_update.h
 // (0004 LastResult / 0005 Status are v1-only and intentionally gone — the app
 //  uses PING_REPLY 0x40 for the clock offset and STATUS_REPLY 0x41 for status.)
 
@@ -202,7 +219,9 @@ bool has_display = false;         // feature-detected in setup (§6)
 
 // ===================== BLE state ============================================
 NimBLECharacteristic* chEvent = nullptr;
+NimBLECharacteristic* chUpdate = nullptr;
 volatile bool bleConnected = false;
+bool bleUp = false;               // it started advertising at power-up
 
 // Deferred conn-param request (tight 15ms interval shrinks clock-sync error).
 // Requesting inside onConnect broke the iOS link, so we DEFER and fire once from
@@ -605,6 +624,8 @@ void oledWakeNow();
 void previewService(unsigned long nowMs);
 bool saIsActive();
 
+#include "gate_update.h"     // updates from the phone. Uses prefs, rd32, putU32, and the updHost... functions below
+
 // ===================== small utilities =====================================
 // Milliseconds since `stamp`, or 0 if the stamp is NEWER than `now`. loop() reads
 // `now` once at the top; a stamp taken later in the same pass (a beam, a button, a
@@ -781,7 +802,8 @@ bool readLuna(int16_t &dist) {
 }
 
 // ===================== ESP-NOW callbacks ===================================
-void onDataSent(const wifi_tx_info_t *info, esp_now_send_status_t status) { (void)info; (void)status; }
+volatile bool radioSent = false;     // a frame has really gone out: the radio works (gate_update.h)
+void onDataSent(const wifi_tx_info_t *info, esp_now_send_status_t status) { (void)info; if (status == ESP_NOW_SEND_SUCCESS) radioSent = true; }
 void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   v2StageInbound(data, len, info->src_addr);   // src MAC rides along for peer tracking
 }
@@ -841,6 +863,7 @@ void rebService(unsigned long now) {
 
 // Always-on beam edge detector — emits BOTH edges, mode-free.
 void v2BeamDetect(int16_t dist, unsigned long nowUs) {
+  if (updBusy()) return;                           // a flash write may have held this pass up: no stamp beats a late one
   bool beam = (dist > 0 && dist <= (int)params.thresholdCm);
   if (beam != v2LastBeam && (nowUs - v2DebounceUs) > params.beamDebounceUs) {
     v2DebounceUs = nowUs;
@@ -877,7 +900,7 @@ void v2ServiceButtons(unsigned long nowMs) {
       saGo(SA_READY); saBtnLockMs = nowMs + SA_BTN_LOCK_MS;
     }
   }
-  if (b2 && saState == SA_READY && !ssPending && (nowMs - v2B2PressMs) >= SA_M2_HOLD_MIN_MS) {
+  if (b2 && saState == SA_READY && !ssPending && !updBusy() && (nowMs - v2B2PressMs) >= SA_M2_HOLD_MIN_MS) {
     // saMirror stays set after an app run has been shown: this run is the gate's own, so it beeps
     if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_M2_HOLD); }   // held long enough: release to start
   }                                                    // (stray on channel → refuse, SETS-G1 §5)
@@ -888,6 +911,7 @@ void v2ServiceButtons(unsigned long nowMs) {
 }
 
 void v2FireBuzzer(uint16_t durMs) {
+  if (updBusy()) return;
   if (hwRev >= 3) {                       // rev 3: a tone on GPIO13, never a DC level
     buzzStart({BUZZER_HZ, durMs, 1}, QUIET, 0, true);
     v2EmitLocalEvent(V2_BUZZER_FIRED, sharedMicros(), 0);   // GO reference, at fire
@@ -1139,6 +1163,7 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
     case V2_ARM:
       if (fromBle && len >= 2) {
         appArmSeen = true;
+        if (f[1] && updBusy()) break;                    // the app is waiting for a sensor that is not ready
         if (f[1] && !appArmed) finishBeepCancel();       // a new rep, not a refresh
         appArmed = (f[1] != 0);
         appArmRefreshMs = millis();
@@ -1409,7 +1434,7 @@ void saOnB1(unsigned long nowMs) {
   switch (saState) {
     case SA_READY:                                             // arm Mode 1 (real) —
       // STARTING first: saService arms it once both sensors are at full speed
-      if (otherGateCount(nowMs) <= 1 && !ssPending) { saMirror = false; saGo(SA_STARTING); }
+      if (otherGateCount(nowMs) <= 1 && !ssPending && !updBusy()) { saMirror = false; saGo(SA_STARTING); }
       break;                          // >1 other = stray on channel → refuse (screen shows Ng!)
     case SA_STARTING:
     case SA_ARMED:   saGo(SA_READY); break;                    // cancel arm
@@ -1438,7 +1463,7 @@ void saOnB2Release() {
 // so a stray person walking a gate between reps no longer starts a phantom timer.
 void saOnRunHint(bool armed) {
   if (armed) {
-    if (saState == SA_READY && otherGateCount(millis()) <= 1) {  // stray → mirror refused too
+    if (saState == SA_READY && !updBusy() && otherGateCount(millis()) <= 1) {  // stray → mirror refused too
       saMirror = true; saIsM2 = false;
       saTimeoutAtMs = millis() + params.standaloneTimeoutMs;   // self-heal if disarm is lost
       saGo(SA_ARMED);
@@ -1609,6 +1634,8 @@ void saRender() {
                        snprintf(key, sizeof(key), "m2b%lu", (unsigned long)((uint32_t)d / 100000)); break; }
     default: strcpy(key, "?"); break;
   }
+  unsigned updPct = updSize ? (unsigned)((uint64_t)updOut * 100 / updSize) : 0;
+  if (updBusy()) snprintf(key, sizeof(key), "upd%u_%u", (unsigned)updState, updState == US_RECEIVING ? updPct : 0);
   if (strcmp(key, lastRender) == 0) return;
   strncpy(lastRender, key, sizeof(lastRender) - 1);
   lastRender[sizeof(lastRender) - 1] = '\0';
@@ -1616,6 +1643,17 @@ void saRender() {
   u8g2.clearBuffer();
   u8g2.setFont(u8g2_font_ncenB08_tr);
   char b[40];
+  if (updBusy()) {
+    u8g2.drawStr(0, 10, updState == US_TRIAL ? "NEW VERSION" : "UPDATING");
+    u8g2.setFont(u8g2_font_ncenB14_tr);
+    if (updState == US_RECEIVING) sprintf(b, "%u%%", updPct);
+    else strcpy(b, updState == US_TRIAL ? "CHECKING" : "RESTARTING");
+    u8g2.drawStr(0, 36, b);
+    u8g2.setFont(u8g2_font_ncenB08_tr);
+    u8g2.drawStr(0, 56, updState == US_TRIAL ? "Ready in 30 s. Keep on" : "Keep this gate on");
+    oledStep = 0;
+    return;
+  }
   switch (saState) {
     case SA_NO_GATE:                              // connecting screen (gate 1 up before gate 2).
       u8g2.drawStr(0, 10, "not connected yet");   // Each gate NAMES ITS SET here, so a
@@ -1790,12 +1828,15 @@ uint8_t gateInfoFlags() {
   if (bleConnected && !appArmSeen) f |= GI_LEGACY_APP;
   if (saIsActive() || ssPending) f |= GI_SA_ACTIVE;
   if (lunaLow) f |= GI_LUNA_LOW;
-  if (!lunaLow && !lunaAtFull()) f |= GI_LUNA_WAKING;   // the app holds a rep until this clears
+  // The app and a partner hold a rep until this clears. So every version of either, back to
+  // g2-b1, already knows not to start one with a gate that is updating.
+  if (updBusy() || (!lunaLow && !lunaAtFull())) f = (f & ~GI_LUNA_LOW) | GI_LUNA_WAKING;
   if (hwRev >= 3 && xp.buzzerEnable) f |= GI_BUZZER_ON;
   return f;
 }
 uint8_t gateInfoFlags2() {
-  return (gateBlocked ? GI2_BLOCKED : 0) | (timingActive(millis()) ? GI2_TIMING : 0);
+  return (gateBlocked ? GI2_BLOCKED : 0) | (timingActive(millis()) ? GI2_TIMING : 0) |
+         GI2_CAN_UPDATE | (updBusy() ? GI2_UPDATING : 0);
 }
 // Activity also WAKES THE DISPLAY at once, not on the next oledService pass, so a
 // result, an arm or a beam is never drawn onto a dimmed or blank screen.
@@ -1877,7 +1918,7 @@ bool timingActive(unsigned long nowMs) {
 //     an a3 partner never reports, so we cannot know whether it is timing;
 //   - this has been true for 10 s, so a pause between reps does not flap the mode.
 bool lunaWantLowPower(unsigned long nowMs) {
-  if (!lunaLowOk) return false;
+  if (!lunaLowOk || updBusy()) return false;
   if (nowMs < 15000) return false;                       // settle after boot
   if (timingActive(nowMs)) return false;
   if (bleConnected && !appArmSeen) return false;
@@ -2117,7 +2158,7 @@ uint32_t startWaitMs(const StartStep& s) {
   return s.maxMs > s.minMs ? s.minMs + esp_random() % ((uint32_t)(s.maxMs - s.minMs) + 1) : s.minMs;
 }
 void startSignalBegin(const StartStep* steps, uint8_t count) {
-  if (hwRev < 3) return;
+  if (hwRev < 3 || updBusy()) return;
   finishBeepCancel();
   if (ssPending) buzzStop();                      // replaced by a new one
   memcpy(ssStep, steps, count * sizeof(StartStep));
@@ -2242,7 +2283,7 @@ void previewService(unsigned long nowMs) {
 // ===================== g2: OLED dim/off, auto-off ==========================
 void oledService(unsigned long nowMs) {
   if (!has_display) return;
-  if (timingActive(nowMs)) lastActivityMs = nowMs;   // never dims or blanks while armed
+  if (timingActive(nowMs) || updBusy()) lastActivityMs = nowMs;   // never dims or blanks while armed
   unsigned long idle = ageMs(nowMs, lastActivityMs);
   uint8_t want = 2;
   if (xp.oledOffS && idle >= (unsigned long)xp.oledOffS * 1000UL) want = 0;
@@ -2259,7 +2300,7 @@ void autoOffService(unsigned long nowMs) {
   if (!xp.autoOffMin) return;
   // Timing or connected IS activity. oledService says so too, but only on a gate
   // with a display; without this a bare gate slept the moment a session ended.
-  if (bleConnected || timingActive(nowMs)) { lastActivityMs = nowMs; return; }
+  if (bleConnected || timingActive(nowMs) || updBusy()) { lastActivityMs = nowMs; return; }
   if (ageMs(nowMs, lastActivityMs) < (unsigned long)xp.autoOffMin * 60000UL) return;
   Serial.println("[power] idle — deep sleep (B1 wakes)");
   Serial2.write(LUNA_PS_ON_10, 6); delay(50);
@@ -2279,6 +2320,7 @@ bool testBusy(unsigned long nowMs) {
   Serial.println("BUSY: a run is armed or an old app is connected. Finish it or disconnect the phone");
   return true;
 }
+bool testUpdate();
 bool needRev3() {
   if (hwRev >= 3) return true;
   Serial.println("FAIL: this board is set to rev 2. On a v3 board send HWREV 3 first");
@@ -2403,13 +2445,14 @@ void testService(unsigned long nowMs) {
 bool testCommand(const char* c, unsigned long nowMs) {
   bool batt = strcmp(c, "BATT") == 0, cal = strncmp(c, "BATTCAL ", 8) == 0, buzz = strcmp(c, "BUZZ") == 0;
   bool luna = strcmp(c, "LUNA") == 0, watch = strcmp(c, "WATCH") == 0, oled = strcmp(c, "OLED") == 0;
-  bool btn = strcmp(c, "BTN") == 0, peers = strcmp(c, "PEERS") == 0, all = strcmp(c, "TEST") == 0;
-  if (!(batt || cal || buzz || luna || watch || oled || btn || peers || all)) return false;
+  bool btn = strcmp(c, "BTN") == 0, peers = strcmp(c, "PEERS") == 0, all = strcmp(c, "TEST") == 0, upd = strcmp(c, "UPDATE?") == 0;
+  if (!(batt || cal || buzz || luna || watch || oled || btn || peers || all || upd)) return false;
   if (testBusy(nowMs)) return true;
   if (batt) testBatt();
   if (cal) battCalibrate(atoi(c + 8));
   if (luna) testLuna();
   if (peers) testPeers(nowMs);
+  if (upd) testUpdate();
   if (btn) testButtonsStart(nowMs);
   if (watch) { watchEndMs = nowMs + 30000; if (watchEndMs == 0) watchEndMs = 1; }
   if (buzz && needRev3()) {                    // sounds even with beeps turned off
@@ -2469,9 +2512,66 @@ void serialService() {
     } else if (testCommand(serBuf, millis())) {
       // handled
     } else if (serBuf[0]) {
-      Serial.println("commands: HWREV 2|3, HWREV?, LOOPSTAT, TEST, BATT, BATTCAL <mV>, BUZZ, LUNA, WATCH, OLED, BTN, PEERS");
+      Serial.println("commands: HWREV 2|3, HWREV?, LOOPSTAT, TEST, BATT, BATTCAL <mV>, BUZZ, LUNA, WATCH, OLED, BTN, PEERS, UPDATE?");
     }
   }
+}
+
+// ===================== g2: updates from the phone (gate_update.h) ==========
+uint8_t updHostRefuses(bool confirmed) {
+  if (timingActive(millis())) return UW_TIMING;
+  if (hwRev >= 3 && battPct != 0xFF) return battPct < 30 ? UW_BATT_LOW : UW_OK;
+  return confirmed ? UW_OK : UW_BATT_UNKNOWN;          // no battery reading: the coach has to say it is charged
+}
+uint8_t updHostHealth() {
+  return (lunaAtFull() ? 0 : UH_SENSOR) | (radioSent ? 0 : UH_RADIO) | (bleUp ? 0 : UH_BLUETOOTH);
+}
+// As they would load after a restart: a distance set for this session only is not one of them.
+void updHostKeep(UpdKeep& k) {
+  Params live = params;
+  paramsLoad();
+  memset(&k, 0, sizeof(k));
+  k.hwRev = hwRev; k.setNumber = params.setNumber; k.thresholdCm = params.thresholdCm;
+  k.sensorOk = lunaLow || lunaAtFull();
+  params = live;
+}
+void updHostNotify(const uint8_t* f, size_t n) {
+  if (!chUpdate || !bleConnected) return;
+  chUpdate->setValue(f, n);
+  chUpdate->notify();
+}
+void updHostChanged() { lastInfoFlags = 0xFF; markActivity(); }
+// UPDATE? over serial: can this board be updated from a phone, and by whose key?
+bool testUpdate() {
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
+  Serial.printf("UPDATE running=%s spare=%s %lu bytes, %s, key=%08lX  ", run->label, other ? other->label : "none",
+                other ? (unsigned long)other->size : 0UL, updHavePrevious ? "a previous version in it" : "empty", (unsigned long)updKeyId(0));
+  if (!other || other->size < 0x1E0000) { Serial.println("FAIL: wrong partition scheme. Flash again with Minimal SPIFFS"); return false; }
+  Serial.println("PASS if the key matches the one on your key card");
+  return true;
+}
+// Both buttons held from power-up for 5 s: the version before this one. The way back when the
+// new one starts but misbehaves, so it needs nothing but the buttons. True: they were held.
+bool updBootButtons() {
+  if (digitalRead(BUTTON1_PIN) != LOW || digitalRead(BUTTON2_PIN) != LOW) return false;
+  Serial.println("[update] B1 and B2 held: hold 5 s for the previous version");
+  auto say = [](const char* a, const char* b) {
+    if (!has_display) return;
+    u8g2.clearBuffer(); u8g2.setFont(u8g2_font_ncenB10_tr);
+    u8g2.drawStr(0, 24, a); u8g2.drawStr(0, 44, b); u8g2.sendBuffer();
+  };
+  say("HOLD 5 s FOR", "OLD VERSION");
+  for (int i = 0; i < 100; i++) {
+    delay(50);
+    if (digitalRead(BUTTON1_PIN) != LOW || digitalRead(BUTTON2_PIN) != LOW) return true;   // let go: carry on
+  }
+  uint8_t no = updGoBack();
+  Serial.printf("[update] %s\n", no ? "there is no previous version" : "going back to the previous version");
+  if (no) { say("NO OLD", "VERSION"); delay(2000); return true; }
+  say("GOING BACK", "Keep on"); delay(1500);
+  esp_restart();
+  return true;
 }
 
 // ===================== feature detect ======================================
@@ -2515,6 +2615,14 @@ class CommandCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+class UpdateCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
+    (void)info;
+    std::string v = c->getValue();
+    updOnWrite((const uint8_t*)v.data(), v.size());
+  }
+};
+
 void setupBLE() {
   NimBLEDevice::init("EqualSplit-Gate");
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
@@ -2524,6 +2632,9 @@ void setupBLE() {
   NimBLECharacteristic* chCmd = svc->createCharacteristic(UUID_COMMAND, NIMBLE_PROPERTY::WRITE);
   chCmd->setCallbacks(new CommandCallbacks());
   chEvent = svc->createCharacteristic(UUID_EVENT, NIMBLE_PROPERTY::NOTIFY);
+  // Last, so the two above keep the places a phone may have remembered.
+  chUpdate = svc->createCharacteristic(UUID_UPDATE, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
+  chUpdate->setCallbacks(new UpdateCallbacks());
   svc->start();
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(UUID_SERVICE);   // ADV packet — app still scans by service UUID (unchanged)
@@ -2542,7 +2653,7 @@ void setupBLE() {
   adv->setScanResponseData(scanData);
   adv->enableScanResponse(true);
 
-  NimBLEDevice::startAdvertising();
+  bleUp = NimBLEDevice::startAdvertising();
   Serial.printf("BLE advertising as EqualSplit-Gate (set %u in mfg-data)\n", bootedSetNumber);
 }
 
@@ -2562,6 +2673,11 @@ void setup() {
   Serial.begin(115200);
   delay(150);
   Serial.printf("\n[boot] EqualSplit %s | compiled %s %s\n", FW_BUILD, __DATE__, __TIME__);
+#if EQ_BAD_VERSION == 1              // bench only (docs/GATE-UPDATE-TEST.md): versions that must undo themselves
+  abort();
+#elif EQ_BAD_VERSION == 2
+  for (;;) delay(1000);
+#endif
 
   Serial2.begin(115200, SERIAL_8N1, LUNA_RX, LUNA_TX);
 #if EQ_CPU_80MHZ
@@ -2595,10 +2711,12 @@ void setup() {
   // channel derives from the loaded set. A held B1 at boot restores defaults —
   // incl. Set 1/ch1 the SAME boot — the non-BLE recovery path (§8.1, SETS-G1 §4).
   paramsLoad();
+  updBoot();                                   // on trial? Are the settings still what they were?
   // NOT when B1 is what woke us from auto-off: the finger is still on it, and every
   // wake would have wiped the detection distance and the set number.
   bool wokeByB1 = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0);
-  if (!wokeByB1 && digitalRead(BUTTON1_PIN) == LOW) {
+  bool both = !wokeByB1 && updBootButtons();    // B1 on its own restores the defaults, as before
+  if (!wokeByB1 && !both && digitalRead(BUTTON1_PIN) == LOW) {
     Serial.println("[boot] B1 held — restoring default params");
     paramsRestoreDefaults();
     if (has_display) {
@@ -2670,6 +2788,9 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
+#if EQ_BAD_VERSION == 3
+  if (now > 15000) abort();
+#endif
   { unsigned long us = micros();               // g2: worst loop period, for LOOPSTAT
     if (loopLastUs && (us - loopLastUs) > loopMaxUs) loopMaxUs = us - loopLastUs;
     loopLastUs = us; }
@@ -2687,7 +2808,9 @@ void loop() {
   // LiDAR poll — feeds the always-on beam detector (emit + broadcast + standalone)
   {
     int16_t d;
+#if EQ_BAD_VERSION != 4
     while (readLuna(d)) v2BeamDetect(d, micros());
+#endif
   }
 
   saService(now);           // standalone state machine (§12.1.1)
@@ -2702,6 +2825,7 @@ void loop() {
   serialService();
   testService(now);
   autoOffService(now);
+  updService(now);
   if ((now - lunaFpsWindowMs) >= 1000) {
     lunaFps = lunaFramesThisSec; lunaFramesThisSec = 0; lunaFpsWindowMs = now;
     lunaBytesSec = lunaBytesNow; lunaBadSec = lunaBadNow; lunaBytesNow = lunaBadNow = 0;

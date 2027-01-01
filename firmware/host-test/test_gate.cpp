@@ -11,6 +11,9 @@
 #include "stubs/Preferences.h"
 #include "stubs/NimBLEDevice.h"
 #include "stubs/esp_sleep.h"
+#include "stubs/esp_ota_ops.h"
+#include "stubs/esp_timer.h"
+#include "stubs/mbedtls/ecdsa.h"
 GateSim* cur = nullptr; std::vector<GateSim*> gates; uint32_t rngState = 2463534242u;
 SerialT Serial; LunaUart Serial2; EspT ESP; WireT Wire; WiFiT WiFi;
 #define ARDUINO_PARTITION_min_spiffs
@@ -21,6 +24,9 @@ namespace A {
 #include "g1_shim.h"
 #endif
 }
+#ifdef INO_B
+#define OTHER_B
+#endif
 #ifndef INO_B             // gate B can run another build, for mixed pairs
 #define INO_B INO
 #ifdef G1
@@ -58,7 +64,7 @@ static void step(Unit& u) {
   while (!u.g.air.empty() && u.g.air.front().t <= u.g.t) {
     Radio r = u.g.air.front(); u.g.air.pop_front(); esp_now_recv_info_t i{r.src}; u.g.recv(&i, r.d.data(), (int)r.d.size());
   }
-  try { u.api.loop(); } catch (Halt& h) { u.dead = true; u.halt = h.why; u.haltT = u.g.t; }
+  try { if (u.g.hungAt && u.g.t >= u.g.hungAt) u.g.hungFn(nullptr); u.api.loop(); } catch (Halt& h) { u.dead = true; u.halt = h.why; u.haltT = u.g.t; }
 }
 static void runTo(double t, std::function<void()> each = nullptr) {
   std::vector<Unit*> us; for (Unit* u : {&UA, &UB, &UC}) if (u->api.loop) us.push_back(u);
@@ -111,12 +117,62 @@ static void pair(int rev = 2, double ppmA = 12, double ppmB = -9, double atB = 0
 #define SHARED(NS, U) (uint32_t)(localUs((U).g, now) + (uint32_t)NS::clkOffset)
 static double clockErrMs(double now) { return (int32_t)(SHARED(B, UB) - SHARED(A, UA)) / 1000.0; }
 
+#ifndef G1
+#ifdef OTHER_B            // scenarios where B is the same gate started again need the same build
+static bool bHook() { printf("  FAIL  this scenario needs one build on both gates\n"); exit(1); }
+#define B_IDLE false
+#else
+#define bHook B::updHook
+#define B_IDLE (B::updState == B::US_IDLE)
+#endif
+#ifdef G1_B
+#define B_WAITS "the other gate, a g1, arms: it cannot know (documented)"
+#define B_STARTING (B::saState == B::SA_ARMED)   // g1 has no STARTING: it arms, and no time can come of it
+#else
+#define B_WAITS "the other gate does not get past STARTING"
+#define B_STARTING (B::saState == B::SA_STARTING && shows(UB, "Other sensor is slow"))
+#endif
+// ---- updates from the phone. A pretend phone that follows docs/BLE-CONTRACT.md section 20.
+typedef std::vector<uint8_t> Bytes;
+static Bytes image(size_t n, uint8_t seed) { Bytes d(n); d[0] = 0xE9; for (size_t i = 1; i < n; i++) d[i] = (uint8_t)(i * 7 + seed + (i >> 8)); uint32_t s = simSum(d.data(), n - 4); memcpy(&d[n - 4], &s, 4); return d; }
+static Bytes beginFor(const Bytes& img, bool confirm = false) {
+  Bytes f(142, 0); f[0] = 1; f[1] = confirm; uint8_t* d = &f[2]; memcpy(d, "EQU1", 4); d[4] = 2; d[5] = 9; uint32_t n = (uint32_t)img.size(); memcpy(d + 8, &n, 4);
+  mbedtls_sha256(img.data(), n, d + 12, 0); strcpy((char*)d + 44, "gate-g2-b99-test"); return f; }
+static Bytes sign(Bytes f) { uint8_t h[32]; mbedtls_sha256(&f[2], 76, h, 0); simSign(UPD_KEYS[0], h, &f[78]); return f; }
+static void upd(Unit& u, const Bytes& f) { cur = &u.g; u.g.cmdValue.assign((const char*)f.data(), f.size()); u.g.ucb->onWrite(nullptr, ci); }
+static double tt() { double t = 0; for (Unit* u : {&UA, &UB, &UC}) if (u->api.loop && !u->dead && u->g.t > t) t = u->g.t; return t; }
+static void wait(double s) { runTo(tt() + s * S); }
+struct St { int state = -1, why = -1, result = -1, went = -1, flags = -1; uint32_t at = 0, size = 0; std::string name; };
+static St told(const Unit& u) { St r; for (size_t i = u.g.updNotes.size(); i--; ) { auto& d = u.g.updNotes[i].d; if (r.state < 0) { r.state = d[1]; r.why = d[2]; memcpy(&r.at, &d[3], 4); memcpy(&r.size, &d[7], 4); } if (d.size() == 47) { r.result = d[11]; r.went = d[12]; r.flags = d[13]; r.name = (const char*)&d[15]; break; } } return r; }
+static St ask(Unit& u, const Bytes& f, double s = 0.6) { u.g.updNotes.clear(); upd(u, f); wait(s); return told(u); }
+// sends img from where the gate says it is; drop: share of blocks lost; stop: give up at this byte
+static bool sendImage(Unit& u, const Bytes& img, double drop = 0, uint32_t stop = 0xFFFFFFFF, size_t block = 177) {
+  uint32_t at = told(u).at; int idle = 0;
+  while (told(u).at < img.size() && idle < 400 && !u.dead) {
+    uint32_t got = told(u).at; size_t seen = u.g.updNotes.size();
+    while (at < img.size() && at - got < 6000 && at < stop) { size_t n = std::min(block, img.size() - at); Bytes f = {2, (uint8_t)at, (uint8_t)(at >> 8), (uint8_t)(at >> 16), (uint8_t)(at >> 24)}; f.insert(f.end(), img.begin() + at, img.begin() + at + n); if (rnd01() >= drop) upd(u, f); at += n; }
+    if (got >= stop - 6000 && at >= stop) { wait(0.5); return false; }
+    wait(0.03);
+    if (u.g.updNotes.size() == seen) { if (++idle % 40 == 0) { ask(u, {6}, 0.2); at = told(u).at; } } else { idle = 0; if (told(u).why == 10) at = told(u).at; }
+  }
+  return told(u).at == img.size();
+}
+static const Bytes OLD = image(30000, 1), NEW = image(40000, 2);
+static void oneGate(Unit& u, Api x, const char* name, int rev = 3) { u.g.flash.half[0] = OLD; u.g.nvs["hw/rev"] = {(uint8_t)rev}; boot(u, x, name, 1, 0, 5, rev); }
+// the same gate, started again: its flash and settings, fresh globals. hook runs before setup(), as on the chip
+static bool again(Unit& from, Unit& to, Api x, bool (*hook)(), const char* name) {
+  to.g.flash = from.g.flash; to.g.nvs = from.g.nvs; to.g.ops = from.g.ops; to.g.cutAt = from.g.cutAt; to.g.battPinMv = from.g.battPinMv; if (!from.dead) power(from);
+  to.g.flash.start(); to.api = x; to.g.name = name; to.g.mac[0] = 0x24; to.g.mac[5] = 1; to.g.t = to.g.bootT = to.g.lunaNext = from.g.t + 0.3 * S; gates.push_back(&to.g); cur = &to.g;
+  try { hook(); to.api.setup(); return true; } catch (Halt& h) { to.dead = true; to.halt = h.why; to.haltT = to.g.t; return false; } }
+static void install(Unit& u) { connect(u); wait(5); ask(u, sign(beginFor(NEW))); sendImage(u, NEW); upd(u, {3}); wait(3); }
+#endif
+
 int main(int argc, char** argv) {
   std::string s = argc > 1 ? argv[1] : "";
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire sets"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal mode2-start mode2-cancel mode2-leave mode2-random mode2-sounds mode2-beeps mode2-bad mode2-long gate-run sets"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal mode2-start mode2-cancel mode2-leave mode2-random mode2-sounds mode2-beeps mode2-bad mode2-long gate-run sets upd-good upd-refuse upd-link upd-damaged upd-health-1 upd-health-2 upd-health-3 upd-health-4 upd-health-5 upd-health-6 upd-health-7 upd-partner upd-back upd-buttons upd-nothing-back upd-power-1 upd-power-2 upd-power-3 upd-power-4 upd-power-5 upd-power-6 upd-power-7 upd-power-8 upd-power-9 upd-power-10 upd-power-11 upd-power-12 upd-power-13 upd-power-14 upd-power-15 upd-power-16 upd-power-17 upd-power-18 upd-power-19 upd-power-20 upd-power-21 upd-power-22 upd-power-23 upd-power-24 upd-power-25 upd-power-26 upd-power-27 upd-power-28 upd-power-29 upd-power-30"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -780,6 +836,101 @@ int main(int argc, char** argv) {
       runTo(UA.g.t + gap * S * (0.5 + rnd01()));
     }
     printf("\n"); return got == n ? 0 : 1;
+#ifndef G1
+  } else if (s == "upd-good") {        // the whole thing, with the other gate there
+    UA.g.flash.half[0] = OLD; pair(3); connect(UA); wait(12);
+    St r = ask(UA, {6}); check("asked: idle, no last update, nothing to go back to", r.state == 0 && r.result == 0 && !(r.flags & 1)); printf("  says it runs \"%s\"\n", r.name.c_str());
+    check("its GATE_INFO says it can be updated", count(UA, 0x22, [](auto& f) { return (f[10] & 0x0C) == 4; }) > 0);
+    r = ask(UA, sign(beginFor(NEW))); check("a signed version is accepted, from byte 0", r.state == 1 && r.at == 0 && r.size == NEW.size());
+    check("the other gate and the app hear this sensor is not ready", count(UA, 0x22, [](auto& f) { return (f[10] & 8) && (f[8] & 0x80); }) > 0);
+    check("the display says so", shows(UA, "UPDATING") && shows(UA, "Keep this gate on"));
+    write(UA, {0x38, 1}); write(UA, {0x37, 1, 1}); wait(0.2); check("a run cannot be armed on it from the phone", !A::appArmed && A::saState == A::SA_READY);
+    write(UA, {0x3A, 0xFF, 1, 0, 1, 0}); wait(0.2); check("nor a start", !A::ssPending);
+    UA.g.pin[32] = 0; wait(0.1); UA.g.pin[32] = 1; wait(0.3); check("nor with button 1", A::saState == A::SA_READY);
+    UB.g.pin[32] = 0; wait(0.1); UB.g.pin[32] = 1; wait(4); check(B_WAITS, B_STARTING);
+    UB.g.pin[32] = 0; wait(0.1); UB.g.pin[32] = 1; wait(0.3);
+    bool all = sendImage(UA, NEW); check("all of it arrives", all);
+    upd(UA, {3}); wait(3); check("it restarts by itself", UA.dead && !strcmp(UA.halt, "restart")); check("what is in flash is the file, and the old version is untouched", UA.g.flash.half[1] == NEW && UA.g.flash.half[0] == OLD);
+    again(UA, UC, c, C::updHook, "A new"); connect(UC); wait(8);
+    check("the new version is running, on trial", UC.g.flash.running == 1 && C::updState == C::US_TRIAL && shows(UC, "CHECKING"));
+    UC.g.pin[32] = 0; wait(0.1); UC.g.pin[32] = 1; wait(0.5); check("on trial it times nothing", C::saState == C::SA_READY);
+    wait(18); check("not accepted before 30 s", UC.g.flash.state[1] == 1); wait(8);
+    r = told(UC); check("then it is, and says so", UC.g.flash.state[1] == 2 && r.state == 0 && r.result == 1 && (r.flags & 3) == 3 && UC.g.hungAt == 0);
+    wait(3); UC.g.pin[32] = 0; wait(0.1); UC.g.pin[32] = 1; wait(1.5); check("and it times again", C::saState == C::SA_ARMED);
+  } else if (s == "upd-refuse") {
+    UA.g.flash.half[0] = OLD; pair(3); connect(UA); Bytes good = sign(beginFor(NEW));
+    wait(3); St r = ask(UA, good, 0.3); check("battery not read yet: asks for confirmation", r.state == 0 && r.why == 3);
+    wait(9); write(UA, {0x38, 1}); wait(0.3); r = ask(UA, good); check("armed from the phone: refused", r.state == 0 && r.why == 1); write(UA, {0x38, 0}); wait(1);
+    UB.g.pin[32] = 0; wait(0.1); UB.g.pin[32] = 1; wait(1.5); check("  (the other gate is armed)", B::saState == B::SA_ARMED); 
+#ifndef G1_B                            // a g1 never says it is armed, so nobody can know
+    r = ask(UA, good); check("the other gate armed: refused", r.state == 0 && r.why == 1);
+#endif
+    UB.g.pin[32] = 0; wait(0.1); UB.g.pin[32] = 1; wait(1);
+    Bytes x = good; x[100] ^= 1; r = ask(UA, x); check("one bit of the signature changed: refused", r.state == 0 && r.why == 8);
+    x = good; x[20] ^= 1; r = ask(UA, x); check("one bit of the description changed: refused", r.state == 0 && r.why == 8);
+    x = beginFor(NEW); r = ask(UA, x); check("not signed: refused", r.state == 0 && r.why == 8);
+    x = beginFor(NEW); x[2 + 4] = 1; r = ask(UA, sign(x)); check("signed, for another board: refused", r.why == 6);
+    x = beginFor(NEW); x[2 + 10] = 0x1F; r = ask(UA, sign(x)); check("signed, too big: refused", r.why == 7);
+    x = good; x.pop_back(); r = ask(UA, x); check("cut short: refused", r.why == 5); r = ask(UA, {1}); check("one byte: refused", r.why == 5);
+    upd(UA, {2, 0, 0, 0, 0, 1, 2, 3}); upd(UA, {2, 0}); upd(UA, {3}); upd(UA, {77, 1}); wait(0.3);
+    check("after all that the spare half was never touched", UA.g.flash.half[1].empty() && UA.g.flash.writes == 0 && UA.g.flash.boot == 0);
+    UA.g.battPinMv = 1880; wait(60); printf("  battery %d%%\n", A::battPct); r = ask(UA, sign(beginFor(NEW, true))); check("battery under 30%: refused, confirmed or not", A::battPct < 30 && r.why == 2);
+  } else if (s == "upd-link") {        // a bad link
+    oneGate(UA, a, "A"); connect(UA); wait(5); St r = ask(UA, sign(beginFor(NEW))); check("accepted", r.state == 1);
+    bool all = sendImage(UA, NEW, 0.05, 20000); r = ask(UA, {6}); printf("  5%% of blocks lost; link dropped at %u of %u\n", r.at, r.size); check("still receiving", !all && r.state == 1 && r.at > 10000);
+    disconnect(UA); wait(40); connect(UA); r = ask(UA, sign(beginFor(NEW))); check("40 s later it carries on where it was", r.state == 1 && r.at > 10000);
+    upd(UA, {3}); wait(0.3); r = told(UA); check("finishing early is refused, and nothing is lost", r.state == 1 && r.why == 11);
+    all = sendImage(UA, NEW, 0.05); check("the rest arrives", all); check("with no byte wrong", UA.g.flash.half[1] == NEW);
+    r = ask(UA, {4}); check("cancelled: normal again, and half a version is not offered", r.state == 0 && r.why == 13 && !(r.flags & 1) && UA.g.flash.boot == 0);
+    Bytes other = image(50000, 9); r = ask(UA, sign(beginFor(NEW))); sendImage(UA, NEW, 0, 9000); r = ask(UA, sign(beginFor(other))); check("another file starts from the beginning", r.state == 1 && r.at == 0 && r.size == 50000);
+    sendImage(UA, other, 0, 9000); disconnect(UA); wait(118); check("a phone that left: still waiting at 118 s", A::updState == A::US_RECEIVING); wait(4); check("normal again after 2 minutes", A::updState == A::US_IDLE);
+    wait(1); check("and the old version is still the one to start", UA.g.flash.boot == 0 && !UA.dead);
+  } else if (s == "upd-damaged") {     // right length and order, wrong bytes; then a flash that fails
+    oneGate(UA, a, "A"); connect(UA); wait(5); ask(UA, sign(beginFor(NEW))); Bytes bad = NEW; bad[20000] ^= 1; sendImage(UA, bad); St r = ask(UA, {3});
+    check("one wrong bit: not used", r.state == 0 && r.why == 12 && UA.g.flash.boot == 0 && !UA.dead);
+    Bytes junk(5000, 7); Bytes b0 = beginFor(junk); ask(UA, sign(b0)); sendImage(UA, junk); r = ask(UA, {3}); check("signed, but not a program: not used", r.state == 0 && r.why == 12 && UA.g.flash.boot == 0);
+    UA.g.flash.fail = (int)UA.g.flash.writes + 3; ask(UA, sign(beginFor(NEW))); sendImage(UA, NEW); r = ask(UA, {6}); check("a flash write fails: stops, and says so", r.state == 0 && UA.g.flash.boot == 0 && !UA.dead);
+    UA.g.flash.fail = 0; ask(UA, sign(beginFor(NEW))); sendImage(UA, NEW); upd(UA, {3}); wait(3); check("trying again works", UA.dead && UA.g.flash.boot == 1);
+  } else if (s.rfind("upd-health", 0) == 0) {   // the new version is bad in one way
+    int k = s.back() - '0'; cur = &UA.g; A::paramsSetDefaults(); A::params.thresholdCm = 180; A::paramsSave(); oneGate(UA, a, "A"); if (k == 2) { UA.g.lunaAlive = false; } install(UA); check("installed", UA.dead && UA.g.flash.boot == 1);
+    if (k == 1 || k == 2) UC.g.lunaAlive = false; if (k == 3) UA.g.nvs["gate/params"][12] ^= 1; if (k == 4) UC.g.sendFails = true; if (k == 5) UC.g.advertiseFails = true;
+    bool up = again(UA, UC, c, C::updHook, "new"); check("it starts, on trial", up && C::updState == C::US_TRIAL);
+    if (k == 6) { UC.api.loop = [] { cur->t += 50e3; }; }                       // hung: loop() never runs again
+    if (k == 7) { wait(12); power(UC); } else wait(95);                          // switched off during the trial
+    printf("  %s after %.0f s\n", UC.dead ? "restarted" : "kept", (UC.g.t - UC.g.bootT) / S);
+    if (k == 2) { check("a sensor that was dead before the update does not count against it", !UC.dead && UC.g.flash.state[1] == 2); }
+    else {
+      check("it does not stay", UC.dead); again(UC, UB, b, bHook, "old"); connect(UB); wait(1); St r = ask(UB, {6});
+      const int want[] = {0, 2, 0, 1, 4, 8, 0x80, 0x80}; check("the old version is back, not on trial, and says why", UB.g.flash.running == 0 && r.state == 0 && r.result == 2 && r.went == want[k]);
+      wait(100); check("and stays", !UB.dead); }
+  } else if (s == "upd-partner") {     // on trial the clock master changes hands; the pair still times right after
+    UA.g.flash.half[0] = OLD; pair(3); install(UA); check("installed", UA.dead); again(UA, UC, c, C::updHook, "A new"); wait(40);
+    UB.g.pin[32] = 0; wait(0.1); UB.g.pin[32] = 1; wait(1.5); check("the other gate arms with it again", B::saState == B::SA_ARMED);
+    double t0 = tt() + 1 * S; UB.g.dist = breaks({t0}, 0.05 * S); UC.g.dist = breaks({t0 + 1.5 * S}, 0.05 * S); wait(4); printf("  1500 ms run shown as %u ms\n", (unsigned)B::saSplitMs); check("and the time is right", B::saState == B::SA_RESULT && near_(B::saSplitMs, 1500, 6));
+  } else if (s == "upd-back") {        // from the phone
+    oneGate(UA, a, "A"); UA.g.flash.half[1] = NEW; cur = &UA.g; A::updBoot(); connect(UA); wait(5); St r = ask(UA, {6}); check("says there is a previous version", r.flags & 1);
+    write(UA, {0x38, 1}); wait(0.2); r = ask(UA, {5}); check("refused while armed", r.why == 1 && !UA.dead); write(UA, {0x38, 0}); wait(0.2);
+    upd(UA, {5}); wait(3); check("it restarts", UA.dead); again(UA, UC, c, C::updHook, "prev"); connect(UC); wait(40); r = ask(UC, {6}); check("the other version runs and is kept: went back by hand", UC.g.flash.running == 1 && UC.g.flash.state[1] == 2 && r.result == 3 && r.state == 0);
+  } else if (s == "upd-buttons") {     // both buttons at power-up
+    UA.g.nvs["hw/rev"] = {3}; UA.g.flash.half[0] = OLD; UA.g.flash.half[1] = NEW; cur = &UA.g; A::params.thresholdCm = 250; A::params.beamDebounceUs = 15000; A::params.standaloneTimeoutMs = 30000; A::params.rebroadcastN = 2; A::params.setNumber = 5; A::paramsSave();
+    UA.g.pin[32] = UA.g.pin[4] = 0; bool up = again(UA, UC, c, C::updHook, "x"); (void)up; power(UC);   // pins are the new unit's own: that start had none held
+    check("no buttons: an ordinary start", C::params.thresholdCm == 250 && UC.g.flash.boot == 0);
+    UB.g.pin[32] = UB.g.pin[4] = 0; up = again(UC, UB, b, bHook, "held"); check("held 5 s: restarts into the other version", !up && !strcmp(UB.halt, "restart") && UB.g.flash.boot == 1);
+    check("distance and set number are kept", UB.g.nvs["gate/params"] == UA.g.nvs["gate/params"]);
+  } else if (s == "upd-nothing-back") {
+    UA.g.flash.half[0] = OLD; UB.g.pin[32] = UB.g.pin[4] = 0; UA.g.nvs["hw/rev"] = {3}; bool up = again(UA, UB, b, bHook, "held"); check("nothing in the other half: says so and starts as usual", up && has(UB.g.serialOut, "no previous version") && UB.g.flash.boot == 0);
+    UB.g.pin[32] = UB.g.pin[4] = 1; connect(UB); wait(5); St r = ask(UB, {5}); check("and from the phone", r.why == 15 && !UB.dead);
+  } else if (s.rfind("upd-power", 0) == 0) {    // the power goes at every write, from the first block to the acceptance
+    int k = atoi(s.c_str() + 10); cur = &UA.g; A::paramsSetDefaults(); A::params.thresholdCm = 180; A::params.setNumber = 6; A::paramsSave(); auto kept = UA.g.nvs["gate/params"];
+    oneGate(UA, a, "A"); UA.g.ops = 0; UA.g.cutAt = k; install(UA); bool installed = UA.dead && UA.g.flash.boot == 1;
+    printf("  first life: %s at write %d, %u bytes written, next start uses half %d\n", UA.halt ? UA.halt : "still on", UA.g.ops, (unsigned)UA.g.flash.half[1].size(), UA.g.flash.boot);
+    again(UA, UC, c, C::updHook, "second"); if (!UC.dead) wait(45); Unit* last = &UC;
+    if (UC.dead) { printf("  second life: %s at write %d\n", UC.halt, UC.g.ops); UC.g.cutAt = 0; again(UC, UB, b, bHook, "third"); wait(45); last = &UB; }
+    FlashSim& f = last->g.flash; printf("  ends on half %d, state %u\n", f.running, f.state[f.running]);
+    check("it always ends running a complete version", !last->dead && f.half[f.running] == (f.running ? NEW : OLD) && f.state[f.running] != 1 && f.boot == f.running);
+    check("never the new one unless all of it arrived", f.running == 0 || installed || UA.g.flash.boot == 1); check("the settings are as they were", last->g.nvs["gate/params"] == kept);
+    check("and it is ready, not stuck updating", last == &UB ? B_IDLE : C::updState == C::US_IDLE); check("this cut happened", k > 2 * (last->g.ops) || UA.halt && !strcmp(UA.halt, "power cut") || UC.halt && !strcmp(UC.halt, "power cut") || k > 30);
+#endif
   } else { printf("  FAIL  unknown scenario\n"); return 2; }
   return fails ? 1 : 0;
 }

@@ -5,7 +5,8 @@ typedef int esp_err_t; typedef int esp_now_send_status_t; struct wifi_tx_info_t 
 struct esp_now_recv_info_t { uint8_t* src_addr; };
 struct esp_now_peer_info_t { uint8_t peer_addr[6]; int channel; bool encrypt; };
 inline int esp_now_init() { return 0; }
-inline int esp_now_register_send_cb(void (*)(const wifi_tx_info_t*, esp_now_send_status_t)) { return 0; }
+#define ESP_NOW_SEND_SUCCESS 0
+inline int esp_now_register_send_cb(void (*f)(const wifi_tx_info_t*, esp_now_send_status_t)) { if (!cur->sendFails) f(nullptr, ESP_NOW_SEND_SUCCESS); return 0; }
 inline int esp_now_register_recv_cb(void (*f)(const esp_now_recv_info_t*, const uint8_t*, int)) { cur->recv = f; return 0; }
 inline int esp_now_add_peer(const esp_now_peer_info_t*) { return 0; }
 #ifndef SHARED_AIR

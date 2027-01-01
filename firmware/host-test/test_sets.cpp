@@ -19,6 +19,9 @@
 #include "stubs/Preferences.h"
 #include "stubs/NimBLEDevice.h"
 #include "stubs/esp_sleep.h"
+#include "stubs/esp_ota_ops.h"
+#include "stubs/esp_timer.h"
+#include "stubs/mbedtls/ecdsa.h"
 GateSim* cur = nullptr; std::vector<GateSim*> gates; uint32_t rngState = 2463534242u;
 SharedAir sharedAir;
 SerialT Serial; LunaUart Serial2; EspT ESP; WireT Wire; WiFiT WiFi;

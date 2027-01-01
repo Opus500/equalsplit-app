@@ -1080,17 +1080,21 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('the radio never sleeps (contract §15)', (fw.match(/WiFi\.setSleep\(false\)/g) || []).length === 2);
   truthy('the a3 params blob is untouched', /static_assert\(sizeof\(Params\) == 16/.test(fw));
   truthy('80 MHz stays off unless chosen', /#define EQ_CPU_80MHZ 0/.test(fw));
-  truthy('a wake is reported until 250 Hz is confirmed', /if \(!lunaLow && !lunaAtFull\(\)\) f \|= GI_LUNA_WAKING;/.test(fw));
+  truthy('a wake is reported until 250 Hz is confirmed', /if \(updBusy\(\) \|\| \(!lunaLow && !lunaAtFull\(\)\)\) f = \(f & ~GI_LUNA_LOW\) \| GI_LUNA_WAKING;/.test(fw));
   // The display wakes on activity at once, and never dims or blanks while armed.
   truthy('activity wakes the OLED immediately', /void markActivity\(\) \{ lastActivityMs = millis\(\); oledWakeNow\(\); \}/.test(fw));
   truthy('a beam edge is activity', /V2_BEAM_CLEAR, sharedMicros\(\), 0\);\s*markActivity\(\);/.test(fw));
   truthy('a result is a state change, and every state change is activity',
     /void saGo\(SaState s\) \{[\s\S]{0,120}markActivity\(\);/.test(fw));
   truthy('ARM is activity', /appArmRefreshMs = millis\(\);[\s\S]{0,120}markActivity\(\);/.test(fw));
-  truthy('the OLED never dims or blanks while timing', /if \(timingActive\(nowMs\)\) lastActivityMs = nowMs;/.test(fw));
+  truthy('the OLED never dims or blanks while timing', /if \(timingActive\(nowMs\) \|\| updBusy\(\)\) lastActivityMs = nowMs;/.test(fw));
   truthy('auto-off never fires while timing',
-    /void autoOffService[\s\S]{0,260}if \(bleConnected \|\| timingActive\(nowMs\)\) \{ lastActivityMs = nowMs; return; \}/.test(fw.replace(/\/\/.*$/gm, ''))
+    /void autoOffService[\s\S]{0,260}if \(bleConnected \|\| timingActive\(nowMs\) \|\| updBusy\(\)\) \{ lastActivityMs = nowMs; return; \}/.test(fw.replace(/\/\/.*$/gm, ''))
     && /bool timingActive[\s\S]{0,120}if \(saIsActive\(\) \|\| ssPending\) return true;/.test(fw));
+  // Without this exact plain-C function the esp32 core accepts a new version the moment it starts.
+  const up = readFileSync('firmware/gate-g2/gate_update.h', 'utf8');
+  truthy('a new version is on trial, not accepted at once', /extern "C" bool verifyRollbackLater\(\) \{ return updHook\(\); \}/.test(up));
+  truthy('a signature is checked before anything is written', up.indexOf('!updSigned(d') > 0 && up.indexOf('!updSigned(d') < up.indexOf('esp_ota_begin('));
   truthy('auto-off defaults to never', /ExtParams xp = \{ 1, 60, 300, 0 \};/.test(fw));
   // Partitions: Minimal SPIFFS from the sketch folder, NVS where it always was.
   const parts = read(join(ROOT, 'firmware', 'gate-g2', 'partitions.csv'));

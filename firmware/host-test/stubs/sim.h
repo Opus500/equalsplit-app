@@ -21,6 +21,20 @@ typedef uint8_t byte;
 struct GateSim;
 struct Radio { double t; uint8_t src[6]; std::vector<uint8_t> d; long tx = 0; };
 struct Notify { double t; std::vector<uint8_t> d; };
+#define EQ_SIM                                // the sketch is running on a PC, not on a gate
+// Two halves of program flash and the bootloader's notes about them (stubs/esp_ota_ops.h).
+struct FlashSim {
+  std::vector<uint8_t> half[2];
+  int running = 0, boot = 0;                  // boot: the half the next start uses
+  uint32_t state[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};   // UNDEFINED, as after flashing by cable
+  bool writing = false; size_t at = 0; double eraseUs = 45000, writeUs = 12000; int fail = 0;   // fail: refuse the nth write
+  long writes = 0;
+  void start() {                              // what the real bootloader does with rollback on
+    if (state[boot] == 1) { state[boot] = 4; boot ^= 1; }        // on trial and never accepted: aborted
+    else if (state[boot] == 0) state[boot] = 1;                  // new: on trial from now
+    running = boot; writing = false;
+  }
+};
 struct Halt { const char* why; };             // thrown by deep sleep / restart
 
 struct NimBLEServerCallbacks; struct NimBLECharacteristicCallbacks;
@@ -64,6 +78,8 @@ struct GateSim {
   std::string cmdValue; bool advertising = false;
   std::map<std::string, std::vector<uint8_t>> nvs;
   int wakeCause = 0;
+  FlashSim flash; NimBLECharacteristicCallbacks* ucb = nullptr; std::vector<Notify> updNotes;   // updates
+  int cutAt = 0, ops = 0; bool advertiseFails = false, sendFails = false; double hungAt = 0; void (*hungFn)(void*) = nullptr;
   std::string serialIn; std::string serialOut;
   GateSim() { for (int i = 0; i < 64; i++) { pin[i] = 1; pinModeOf[i] = -1; } }
 };
@@ -73,3 +89,5 @@ extern uint32_t rngState;
 inline uint32_t rnd() { rngState ^= rngState << 13; rngState ^= rngState >> 17; rngState ^= rngState << 5; return rngState; }
 inline double rnd01() { return rnd() / 4294967296.0; }
 inline uint32_t localUs(const GateSim& g, double at) { return (uint32_t)(uint64_t)((at - g.bootT) * (1.0 + g.ppm * 1e-6)); }
+// Power lost at the cutAt-th write to flash or settings: odd, just before it; even, just after.
+inline void simOp(bool after) { if (!after) cur->ops++; if (cur->cutAt && cur->ops * 2 - (after ? 0 : 1) == cur->cutAt) throw Halt{"power cut"}; }
