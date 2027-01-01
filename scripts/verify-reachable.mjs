@@ -373,10 +373,8 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
   for (const f of ['DrillsScreen.tsx', 'TimerScreen.tsx']) {
     const src = read(join(SRC, 'screens', f));
     check(`${f} does not show an engine version`, /v2 · \{v2\.phase/.test(src), false);
-    truthy(`${f} names the session in plain words`, /sessionLabel\(v2\.phase/.test(src));
+    truthy(`${f} says what to do in the shared words`, /gateHelp\(\{ link: gate\.status, phase: v2\.phase, gates: v2\.gates \}\)/.test(src));
   }
-  truthy('and says what is missing when a gate has not joined',
-    /Only one gate — the other has not joined yet/.test(read(join(SRC, 'screens', 'DrillsScreen.tsx'))));
 
 
   // A RUN THAT BELONGS TO NOBODY. History is the only screen that can change a
@@ -437,15 +435,86 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
       /Developer mode is at the top of Settings/.test(only));
   }
 
-  // COUNT BEFORE CLAIMING. `Both gates ready` fired whenever the gate list was
-  // non-empty, so a one-gate session claimed two — the opposite of the miscount the
-  // line exists to prevent, and unfalsifiable from the screen.
-  for (const f of ['DrillsScreen.tsx', 'TimerScreen.tsx']) {
-    const src = read(join(SRC, 'screens', f));
-    truthy(`${f} counts the gates before saying both`, /if \(total >= 2\) return 'Both gates ready';/.test(src));
-    truthy(`${f} says so when only one joined`, /total === 1/.test(src));
-    check(`${f} leaks no phase name into a hint`, /Setting up gates… \(\$\{phase\}/.test(src), false);
+  // ONE LINE, AND SILENCE MEANS READY. The bar shows a green dot and no words only when two
+  // gates are up and synced, so every other state must produce words. Run, not read: a
+  // one-gate session once claimed two, and nothing on screen could contradict it.
+  {
+    const { gateStatus, gateHelp } = await import('../src/ble/gateBar.ts');
+    const g = (role, timeSynced = true, lost = false) => ({ role, timeSynced, lost });
+    const both = [g('start'), g('finish')];
+    check('two synced gates are ready, in silence', gateStatus({ link: 'connected', phase: 'ready', gates: both }),
+      { tone: 'ready', text: null, retry: false });
+    let silent = 0;
+    let helpless = 0;
+    for (const link of ['idle', 'scanning', 'connecting', 'reconnecting', 'connected']) {
+      for (const phase of ['idle', 'discovering', 'assigning', 'syncing', 'ready', 'partial', 'error']) {
+        for (const gates of [[], [g('start')], both, [g('start'), g('finish', false)], [g('start'), g('finish', true, true)]]) {
+          const isReady = link === 'connected' && phase === 'ready' && gates.length === 2 && gates.every((x) => x.timeSynced);
+          const st = gateStatus({ link, phase, gates });
+          if (!isReady && (st.tone === 'ready' || !st.text)) silent++;
+          if (!isReady && !gateHelp({ link, phase, gates })) helpless++;
+        }
+      }
+    }
+    check('every other state says something', silent, 0);
+    check('and says what to do', helpless, 0);
+    const lost = { link: 'connected', phase: 'partial', gates: [g('start'), g('finish', true, true)] };
+    check('a gate that stopped answering is named, with Retry', gateStatus(lost),
+      { tone: 'busy', text: 'Finish gate not answering', retry: true });
+    truthy('and the help names it too', /finish gate is on/.test(gateHelp(lost)));
+
+    const bar = code(join(SRC, 'components', 'SetControl.tsx'));
+    check('one status dot', (bar.match(/styles\.statusDot/g) || []).length, 1);
+    check('no screen has a second status line, or a ping',
+      ['DrillsScreen.tsx', 'TimerScreen.tsx', 'RepeatsScreen.tsx'].filter((f) =>
+        /SessionLine|sessionLabel|Both gates ready|ping/.test(code(join(SRC, 'screens', f)))), []);
+    truthy('Retry, Connect and Cancel stay on the line',
+      /onPress=\{v2\.bringUp\}/.test(bar) && /onPress=\{gate\.quickConnect\}/.test(bar) && /onPress=\{gate\.disconnect\}/.test(bar));
+    truthy('the menu button is there, 48pt, and opens the menu',
+      /accessibilityLabel="Gate options"/.test(bar) && /menuBtn: \{ minWidth: 48, minHeight: 48/.test(bar) && /setView\(connected \? 'menu' : 'sets'\);[\s\S]{0,80}setOpen\(true\)/.test(bar));
+    truthy('Choose set is in it', /onPress=\{onChooseSet\}[\s\S]{0,160}Choose set</.test(bar) && /onChooseSet=\{\(\) => setView\('sets'\)\}/.test(bar));
+    truthy('and Disconnect', /onPress=\{onDisconnect\}[\s\S]{0,160}Disconnect</.test(bar) && /onDisconnect=\{\(\) => \{\s*setOpen\(false\);\s*gate\.disconnect\(\);/.test(bar));
+    check('in one modal, so the set list never presents over a closing menu', (bar.match(/<Modal /g) || []).length, 1);
+    for (const f of ['screens/DrillsTab.tsx', 'screens/TimerScreen.tsx']) truthy(`${f} shows the bar`, /<SetControl \/>/.test(code(join(SRC, f))));
   }
+
+  // THE TIME IS ON SCREEN ONCE, with Share and Discard under it. The JUST RECORDED row was
+  // the only place "Repeats with rest" showed a time, so that screen has its own number now.
+  {
+    const act = code(join(SRC, 'components', 'RunActions.tsx'));
+    truthy('Discard is offered only for the run on screen', /runId != null && state\.pending\?\.runId === runId/.test(act));
+    truthy('and names it for a screen reader', /accessibilityLabel=\{`Discard \$\{describe\(mine\)\}`\}/.test(act));
+    truthy('both buttons are 48pt', /btn: \{\s*minHeight: 48/.test(act));
+    for (const f of ['TimerScreen.tsx', 'DrillsScreen.tsx', 'RepeatsScreen.tsx']) {
+      const src = code(join(SRC, 'screens', f));
+      truthy(`${f}: Share and Discard sit under the time`, src.indexOf('styles.timer') > 0 && src.indexOf('<RunActions') > src.indexOf('styles.timer'));
+      truthy(`${f}: a discarded time leaves the screen`, /onDiscard=\{\(\) => \{\s*setDiscarded\(true\);\s*set(LiveMs\(0|LastRep\(null)\);/.test(src));
+      check(`${f}: no JUST RECORDED row, no "saved" line`, /DiscardBar|JUST RECORDED|setDbg\(`saved|tap Run again/.test(src), false);
+      truthy(`${f}: still offers the discard window after a save`, /\.then\(\(runId\) => \{[\s\S]*offerRun\(\{\s*runId/.test(src));
+    }
+    const rep = code(join(SRC, 'screens', 'RepeatsScreen.tsx'));
+    truthy('a rest rep shows its time even if the save fails', rep.indexOf('setLastRep({ ...shown, runId: null })') > 0 &&
+      rep.indexOf('setLastRep({ ...shown, runId: null })') < rep.indexOf('saveRun({'));
+  }
+
+  // TODAY'S RUNS, from the Timer.
+  {
+    const t = code(join(SRC, 'screens', 'TimerScreen.tsx'));
+    const tr = code(join(SRC, 'components', 'TodayRuns.tsx'));
+    truthy('the Timer has the row, above its main button', t.indexOf('<TodayRuns onOpenHistory={onOpenHistory} />') > 0 &&
+      t.indexOf('<TodayRuns') < t.indexOf('<Btn'));
+    truthy('it opens the list', /setOpen\(true\)/.test(tr) && /<SheetHost visible=\{open\}/.test(tr));
+    truthy('which links to the full History', /onOpenHistory\(\);[\s\S]{0,260}Open full History/.test(tr) &&
+      /<TimerScreen onOpenHistory=\{\(\) => setOverlay\('history'\)\} \/>/.test(code(join(ROOT, 'App.tsx'))));
+    const db = code(join(SRC, 'db', 'database.ts'));
+    const fnBody = (name) => { const i = db.indexOf(`export async function ${name}`); return db.slice(i, db.indexOf('\n}', i)); };
+    truthy('and keeps up with saves and deletes', /onRunsChanged\(load\)/.test(tr) && /runsChanged\(\)/.test(fnBody('saveRun')) && /runsChanged\(\)/.test(fnBody('deleteRun')));
+    check('it changes nothing itself', /deleteRun|updateRun|saveRun/.test(tr), false);
+  }
+
+  // THE ROSTER COUNTS, one per line.
+  truthy('athletes and lineup are two lines',
+    /styles\.countMain\}>[\s\S]{0,120}<\/Text>\s*<Text style=\{styles\.countSub\}>\{inQueue\.size\} in today/.test(code(join(SRC, 'screens', 'RosterScreen.tsx'))));
 
   // NO MODAL MOUNTS ALREADY OPEN, anywhere in src/.
   //
@@ -712,14 +781,10 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     // The session line, not a protocol state name, is what the Timer says about
     // the gates — the same words as Modes.
     check('the Timer prints no protocol state name', /STATE_NAME/.test(timerCode), false);
-    truthy('it uses the session line Modes uses', /sessionLabel\(v2\.phase/.test(timerCode));
     truthy('the idle hint says what to press', /'Tap Arm gate when the athlete is ready\.'/.test(timerCode));
-    // The coach's branch is the second string; it must not send them to a dev screen.
-    const coachPartial = (timerCode.match(/:\s*'(Only one gate found[^']*)'/) || [])[1] || '';
-    truthy('the one-gate hint has a coach branch', coachPartial.length > 20);
-    check('and it never points a coach at the Lab', /Lab|Diagnostics/.test(coachPartial), false);
-    truthy('the recovery pointer is dev-only',
-      /devMode\s*\?\s*'Only one gate found[^']*v2 Lab[^']*'\s*:\s*'Only one gate found — power the other gate; it joins automatically\.'/.test(timerCode));
+    // The Lab is the recovery tool for a stranded gate. A coach is never sent there.
+    truthy('the recovery pointer is dev-only', /if \(help\) return devMode && phase === 'partial' \? `\$\{help\} Or use Diagnostics → v2 Lab\.` : help;/.test(timerCode));
+    check('and the shared words never point at the Lab', /Lab|Diagnostics/.test(code(join(SRC, 'ble', 'gateBar.ts'))), false);
     check('the split caption does not name the engine', /v2 engine/.test(timerCode), false);
 
     // The same trace/notice split the Timer got, on the other two screens that save.
@@ -780,7 +845,7 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     const appCode = code(join(ROOT, 'App.tsx'));
     truthy('the Timer tab renders the Timer unconditionally',
       // code() strips the comment and leaves its braces, so `{}` may sit between.
-      /<View style=\{\[styles\.fill, tab !== 'timer' && styles\.hidden\]\}>\s*(?:\{\s*\})?\s*<TimerScreen \/>/.test(appCode));
+      /<View style=\{\[styles\.fill, tab !== 'timer' && styles\.hidden\]\}>\s*(?:\{\s*\})?\s*<TimerScreen onOpenHistory=/.test(appCode));
     check('no engine flag chooses a Timer', /useV2Engine|TimerV2Screen/.test(appCode), false);
     check('and no such flag exists to be read', /useV2Engine|use_v2_engine/.test(code(join(SRC, 'settings', 'SettingsProvider.tsx'))), false);
     check('nor the reaction fields that tuned the dead screen',
@@ -929,7 +994,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   const setc = code(join(SRC, 'components', 'SetControl.tsx'));
   truthy('the battery line lists only gates that report battery sense',
     /\(h\.caps2 & CAP2_BATTERY\) !== 0 && h\.batteryPct != null/.test(setc));
-  truthy('and without one the header is the row it always was', /if \(!batteries\.length && !blocked\.length && !gate\.connectNote\) return row;/.test(setc));
+  truthy('and without one the bar is just the dot', /\) : batteries\.length \? \(/.test(setc));
   check('no placeholder percentage is ever drawn', /--%|'—%'|\?\?\s*'--'/.test(setc), false);
 
   const settingsC = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
@@ -1065,8 +1130,9 @@ console.log('\n9. THE LIVE DISTANCE PREVIEW NEVER RUNS WHILE TIMING; THE BLOCKED
   truthy('a gate without the capability shows no live line',
     /if \(\(\(v2\.hw\[id\]\?\.caps2 \?\? 0\) & CAP2_RANGE_PREVIEW\) === 0\) return undefined;/.test(settingsC));
   const sl = code(join(SRC, 'components', 'DistanceSlider.tsx'));
-  truthy('0 means nothing in range, never 0 m', /reading\.distCm === 0/.test(sl) && /'Nothing in range'/.test(sl));
-  truthy('strength 65535 says too much sunlight', /reading\.amp === 65535/.test(sl) && /'Too much sunlight'/.test(sl));
+  truthy('0 means nothing in range, never 0 m', /reading\.distCm === 0/.test(sl) && /'Nothing in range\.'/.test(sl));
+  truthy('strength 65535 says too much sunlight', /reading\.amp === 65535/.test(sl) && /'Too much sunlight for the sensor right now\.'/.test(sl));
+  truthy('the live reading says what it means', /Nearest object is \$\{/.test(sl) && /It would trigger\./.test(sl) && /It won’t trigger\./.test(sl));
   truthy('something held inside the cutoff for 2 s is called out', /2000 - \(Date\.now\(\) - insideSince\.current\)/.test(sl));
   const setc = code(join(SRC, 'components', 'SetControl.tsx'));
   truthy('the blocked warning is worded for both causes', /Something is in front of the \{r\} gate/.test(setc));

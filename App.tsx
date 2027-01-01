@@ -97,7 +97,7 @@ function AppShell() {
               gating rule ever written here picked the dead one for somebody: the
               toggle alone picked it for a fresh install, and the dev-mode guard
               picked it the day dev mode went off. There is no fallback to gate. */}
-          <TimerScreen />
+          <TimerScreen onOpenHistory={() => setOverlay('history')} />
         </View>
         {/* Kept mounted (hidden), like Timer: preserves an in-progress drill run
             or rep set, the selected drill, and — critically — the per-run save

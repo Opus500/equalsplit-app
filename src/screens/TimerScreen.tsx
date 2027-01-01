@@ -32,16 +32,16 @@ import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
 import { SetControl } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
-import { DiscardBar } from '../components/DiscardBar';
+import { RunActions } from '../components/RunActions';
+import { TodayRuns } from '../components/TodayRuns';
 import { useRoster } from '../roster/RosterProvider';
 import { usePendingRun } from '../runs/PendingRunProvider';
 import { useSettings } from '../settings/SettingsProvider';
-import { runShareLine, shareText } from '../share';
+import { runShareLine } from '../share';
+import { gateHelp } from '../ble/gateBar';
 import {
   INK,
   INTERACTIVE,
-  LIVE,
-  LIVE_BUSY,
 } from '../theme';
 import { TimerFrame } from '../components/TimerFrame';
 import { mainColumnWidth, readoutSize, useLayout } from '../layout';
@@ -51,7 +51,7 @@ const nowMs = () =>
   typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
 const fmt = (ms: number, dec: number) => (Math.max(0, ms) / 1000).toFixed(dec);
 
-export default function TimerScreen() {
+export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => void } = {}) {
   const v2 = useV2();
   const { finishBeep } = v2;
   const gate = useGate();
@@ -84,6 +84,9 @@ export default function TimerScreen() {
   const readout = wide ? { fontSize: readoutSize(mainColumnWidth(layout)) } : null;
   const [drill, setDrill] = useState<Drill | null>(null);
   const [tagOpen, setTagOpen] = useState(false);
+  /** The saved run whose time is on screen: what Discard under it deletes. */
+  const [shownRunId, setShownRunId] = useState<string | null>(null);
+  const [discarded, setDiscarded] = useState(false);
   const [finishedTags, setFinishedTags] = useState<{ name: string; drill: string } | null>(null);
 
   // Attribution comes from the roster queue now, not a free-text tag. Held in a
@@ -150,6 +153,8 @@ export default function TimerScreen() {
     if (!run || savedRef.current === run) return;
     savedRef.current = run;
     setLastKind('gate');
+    setShownRunId(null);
+    setDiscarded(false);
     if (!run.synced) {
       setDbg('gates not time-synced — result withheld (not saved)');
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
@@ -184,7 +189,7 @@ export default function TimerScreen() {
       drillId: dr?.id ?? null,
     })
       .then((runId) => {
-        setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
+        setShownRunId(runId);
         finishBeep(run.finishGateId, run.finishUs);
         // Advance as soon as the run is COMMITTED. Discarding it calls
         // revertAdvance(), which puts this athlete back up — the cursor is not
@@ -228,6 +233,8 @@ export default function TimerScreen() {
     if (!run || signalSavedRef.current === run) return;
     signalSavedRef.current = run;
     setLastKind('signal');
+    setShownRunId(null);
+    setDiscarded(false);
     if (!run.synced) {
       setDbg('gates not time-synced — result withheld (not saved)');
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
@@ -263,7 +270,7 @@ export default function TimerScreen() {
       drillId: dr?.id ?? null,
     })
       .then((runId) => {
-        setDbg(`saved ${fmt(run.totalMs, 3)}s ✓ (start signal)`);
+        setShownRunId(runId);
         finishBeep(run.finishGateId, run.finishUs);
         roster.completeRun();
         pendingRef.current.offerRun({
@@ -302,23 +309,25 @@ export default function TimerScreen() {
     setNote('The phone lost the gate during that rep, so it was not timed.');
   }, [v2.droppedRep]);
 
-  const connected = gate.status === 'connected';
+  const help = gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates });
   const sigWaiting = v2.signalState === 'waiting';
   const sigRunning = v2.signalState === 'running';
   const armed = v2.engineState === 'armed' || sigWaiting;
   const isRunning = v2.engineState === 'running' || sigRunning;
   const idleNow = v2.engineState === 'idle' && v2.signalState === 'idle';
   const showResult =
-    lastKind === 'gate' && !!v2.lastRun && v2.lastRun.synced && isPlausibleSplit(v2.lastRun.splitMs) && idleNow;
+    !discarded && lastKind === 'gate' && !!v2.lastRun && v2.lastRun.synced && isPlausibleSplit(v2.lastRun.splitMs) && idleNow;
   const result = showResult ? v2.lastRun : null;
   const sigResult =
-    lastKind === 'signal' && v2.lastSignalRun && v2.lastSignalRun.synced && isPlausibleSplit(v2.lastSignalRun.totalMs) && idleNow
+    !discarded && lastKind === 'signal' && v2.lastSignalRun && v2.lastSignalRun.synced && isPlausibleSplit(v2.lastSignalRun.totalMs) && idleNow
       ? v2.lastSignalRun
       : null;
 
   const doArm = useCallback(() => {
     setNote(null);
     setFinishedTags(null);
+    setShownRunId(null);
+    setDiscarded(false);
     setDbg('');
     setLiveMs(0); // clear the live counter's last frame — no ghost number while armed
     // The next rep is starting, so the previous run settles — kept, not deleted.
@@ -340,6 +349,7 @@ export default function TimerScreen() {
     : sigResult
       ? fmt(sigResult.totalMs, 3)
       : fmt(liveMs, isRunning ? 2 : 3);
+  const shownMs = result ? result.splitMs : sigResult ? sigResult.totalMs : null;
   const finishedTagStr = finishedTags ? formatTags(finishedTags.name, finishedTags.drill) : '';
 
   // The arrangement is TimerFrame's, shared with the coach's Timer so the two
@@ -347,16 +357,11 @@ export default function TimerScreen() {
   // on a Simulator with the engine toggle on it was the Timer being looked at.
   const strips = (
     <>
-      <View style={styles.setRow}>
-        <SetControl />
-      </View>
-      <SessionLine />
+      {/* One line: set, dot, batteries, menu. Words only when something is wrong. */}
+      <SetControl />
 
       {/* Who this run is for + who follows. Tap to jump to anyone. */}
       <UpNextStrip />
-
-      {/* Stays until the next run is armed. Discard deletes; Keep settles it. */}
-      <DiscardBar />
 
       {/* Drill label only — the athlete comes from the roster queue above. */}
       <Pressable style={styles.tagBar} onPress={() => setTagOpen(true)}>
@@ -393,50 +398,36 @@ export default function TimerScreen() {
           {sigResult.split2Ms != null ? (
             <Split label="Gate 1 → Gate 2" ms={sigResult.split2Ms} />
           ) : null}
-          <Split label="Go → Gate 2" ms={sigResult.totalMs} strong />
         </View>
       ) : null}
 
-      {result ? (
-        <View style={styles.splits}>
-          <Split label="Gate 1 → Gate 2" ms={result.splitMs} strong />
-        </View>
-      ) : null}
-
-      {result || sigResult ? (
-        <Pressable
-          onPress={() =>
-            shareText(
-              runShareLine(
-                finishedTags?.name,
-                finishedTags?.drill,
-                result ? result.splitMs : (sigResult as SignalRun).totalMs,
-              ),
-            )
-          }
-          style={({ pressed }) => [styles.shareBtn, pressed && styles.dim]}
-        >
-          <Text style={styles.shareBtnText}>⤴  Share</Text>
-        </Pressable>
-      ) : null}
+      {/* The time is on screen once: the big number. A plain run is one time, so there
+          is no split row under it. */}
+      <RunActions
+        runId={shownMs != null ? shownRunId : null}
+        share={shownMs != null ? runShareLine(finishedTags?.name, finishedTags?.drill, shownMs) : null}
+        discarded={discarded && idleNow}
+        onDiscard={() => {
+          setDiscarded(true);
+          setLiveMs(0);
+        }}
+      />
 
       <Text style={[styles.hint, wide && styles.hintWide]}>
         {sigWaiting
           ? 'Listen for the go beep.'
           : sigRunning
-            ? 'Running — cross the finish gate.'
-            : hintFor(connected, v2.phase, v2.engineState, !!(result || sigResult), devMode, signalMode)}
+            ? 'Cross the finish gate to stop the clock.'
+            : hintFor(help, v2.phase, v2.engineState, !!(result || sigResult), devMode, signalMode)}
       </Text>
       {note ? <Text style={styles.noteBad}>{note}</Text> : null}
-      {/* "saved 1.234s ✓" was the visible confirmation once. The DiscardBar above
-          shows the saved rep by name and the hint says Saved, so this is the
-          trace, and it goes where every other screen's went. */}
       {devMode && dbg ? <Text style={styles.dbg}>{dbg}</Text> : null}
     </>
   );
 
   const controls = (
     <View style={styles.controls}>
+      <TodayRuns onOpenHistory={onOpenHistory} />
       {!armed && !isRunning ? (
         <Btn
           label={result || sigResult ? 'Run again' : signalMode ? 'Start signal' : 'Arm gate'}
@@ -464,99 +455,31 @@ export default function TimerScreen() {
   );
 }
 
+/** What to do next, under the time. Nothing once a run is finished: the time and the
+ *  Run again button already say it. */
 function hintFor(
-  connected: boolean,
+  help: string | null,
   phase: string,
   engineState: string,
   hasResult: boolean,
   devMode: boolean,
   signalMode = false,
 ): string {
-  if (!connected) return 'Not connected — tap Connect above.';
-  // The Lab is the recovery tool for a stranded gate, and it is dev-only; a
-  // coach is told the thing they can do, which is power the other gate.
-  if (phase === 'partial')
-    return devMode
-      ? 'Only one gate found — power the other gate (it joins automatically), or use Diagnostics → v2 Lab for recovery.'
-      : 'Only one gate found — power the other gate; it joins automatically.';
-  if (phase === 'error') return 'Gate setup did not finish — tap Retry above.';
-  if (phase !== 'ready') return 'Setting up gates…';
-  if (engineState === 'armed') return 'Run through Gate 1 to start the clock.';
-  if (engineState === 'running') return 'Running — cross the finish gate.';
-  if (hasResult) return 'Saved — tap Run again for the next rep.';
+  // The Lab is the recovery tool for a stranded gate, and it is dev-only.
+  if (help) return devMode && phase === 'partial' ? `${help} Or use Diagnostics → v2 Lab.` : help;
+  if (engineState === 'armed') return ''; // the line above the time says it
+  if (engineState === 'running') return 'Cross the finish gate to stop the clock.';
+  if (hasResult) return '';
   return signalMode
     ? 'Tap Start signal with the athlete set. The gate beeps set, then go.'
     : 'Tap Arm gate when the athlete is ready.';
 }
 
-/**
- * The gate session in a coach's words.
- *
- * It read `v2 · ready · 2/2 synced` — three pieces of our vocabulary in a row. "v2" is
- * an engine version nobody outside this repo has a use for, "phase" is a state-machine
- * term, and "synced" describes a clock handshake rather than anything a coach can act
- * on. What they actually need to know is whether both gates are up, and if not, what
- * is missing.
- *
- * The counts survive where they carry information — "1 of 2 ready" says which of the
- * setup steps is still running — but the numbers are gates, not clocks.
- */
-function sessionLabel(phase: string, synced: number, total: number, lost?: string | null): string {
-  // COUNT THE GATES BEFORE SAYING "BOTH". This said "Both gates ready" whenever
-  // total was non-zero, so a session that came up with ONE gate claimed two — the
-  // opposite of the miscount it was meant to prevent, and unfalsifiable from the
-  // screen. `synced` is a count of time-synced gates, which is what makes a gate
-  // usable, so it is fair to call ready; `total` is membership, and only that can
-  // say how many there are.
-  if (phase === 'ready') {
-    if (total >= 2 && synced < total) return 'Gates found — still syncing their clocks';
-    if (total >= 2) return 'Both gates ready';
-    if (total === 1) return 'One gate ready — the other has not joined';
-    return 'Gates ready';
-  }
-  if (phase === 'partial' && lost) return `The ${lost} gate has stopped answering — check its power and distance`;
-  if (phase === 'partial') return 'Only one gate — the other has not joined yet';
-  if (phase === 'error') return 'Gate setup did not finish';
-  if (phase === 'idle') return 'Waiting for gates';
-  // discovering / assigning / syncing are all "still setting up" from the outside,
-  // and which one it is on cannot be acted on differently.
-  return total ? `Setting up gates — ${synced} of ${total} ready` : 'Setting up gates';
-}
-
-function SessionLine() {
-  const v2 = useV2();
-  const gate = useGate();
-  if (gate.status !== 'connected') return null;
-  const synced = v2.gates.filter((g) => g.timeSynced).length;
-  const total = v2.gates.length;
-  const ready = v2.phase === 'ready';
-  // (The controlled SET is shown prominently by <SetControl /> above.)
-  return (
-    <View style={styles.sessionRow}>
-      <View style={[styles.sdot, ready ? styles.sdotOn : styles.sdotBusy]} />
-      <Text style={styles.sessionText}>
-        {sessionLabel(v2.phase, synced, total, v2.gates.find((g) => g.lost)?.role)}
-        {/* The RTT stays. This screen is only reachable with the raw-event engine
-            switched on, which lives behind dev mode, and the round-trip time is the
-            one number worth having when a gate is misbehaving at a meet. It is not
-            version vocabulary and was not on the list to cut. */}
-        {v2.ping ? ` · ping ${v2.ping.rttMs.toFixed(0)}ms` : ''}
-      </Text>
-      {!ready ? (
-        <Pressable onPress={v2.bringUp} hitSlop={8}>
-          <Text style={styles.sessionAction}>Retry</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
-
-function Split({ label, ms, strong }: { label: string; ms: number; strong?: boolean }) {
+function Split({ label, ms }: { label: string; ms: number }) {
   return (
     <View style={styles.splitRow}>
-      <Text style={[styles.splitLabel, strong && styles.splitStrong]}>{label}</Text>
-      <Text style={[styles.splitVal, strong && styles.splitStrong]}>{fmt(ms, 3)}s</Text>
+      <Text style={styles.splitLabel}>{label}</Text>
+      <Text style={styles.splitVal}>{fmt(ms, 3)}s</Text>
     </View>
   );
 }
@@ -589,13 +512,6 @@ function Btn({
 }
 
 const styles = StyleSheet.create({
-  setRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
-  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 6 },
-  sdot: { width: 8, height: 8, borderRadius: 4 },
-  sdotOn: { backgroundColor: LIVE },
-  sdotBusy: { backgroundColor: LIVE_BUSY },
-  sessionText: { color: '#8b98a9', fontSize: 12, flex: 1 },
-  sessionAction: { color: INTERACTIVE, fontWeight: '700', fontSize: 12 },
   // 48pt: a mid-rep control, pressed one-handed outdoors and sometimes gloved.
   tagBar: {
     minHeight: 48,
@@ -606,7 +522,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    marginTop: 2,
+    marginTop: 6,
   },
   tagBarText: { color: '#e2e8f0', fontSize: 14, fontWeight: '600', flex: 1 },
   tagBarPlaceholder: { color: '#64748b', fontWeight: '400' },
@@ -621,18 +537,7 @@ const styles = StyleSheet.create({
   splitRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4, width: '100%' },
   splitLabel: { color: '#94a3b8', fontSize: 15 },
   splitVal: { color: '#e2e8f0', fontSize: 15, fontVariant: ['tabular-nums'] },
-  splitStrong: { color: '#fff', fontWeight: '800' },
-  shareBtn: {
-    marginTop: 18,
-    backgroundColor: '#1f2937',
-    borderRadius: 999,
-    paddingHorizontal: 20,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: '#374151',
-  },
-  shareBtnText: { color: '#e2e8f0', fontSize: 14, fontWeight: '700' },
-  hint: { color: '#64748b', fontSize: 13, marginTop: 24, textAlign: 'center' },
+  hint: { color: '#94a3b8', fontSize: 14, marginTop: 18, textAlign: 'center' },
   hintWide: { fontSize: 16 },
   dbg: { color: '#475569', fontSize: 11, marginTop: 8, textAlign: 'center', fontVariant: ['tabular-nums'] },
   // Legible, like Modes: a rep that was not written is the worst thing this

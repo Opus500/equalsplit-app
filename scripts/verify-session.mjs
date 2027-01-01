@@ -278,7 +278,7 @@ console.log('\n7. the provider and screens use all this');
   for (const f of ['TimerScreen', 'DrillsScreen']) {
     const src = read(`screens/${f}.tsx`);
     check(`${f} says when a dropped link ended the rep`, /droppedRep\?\.kind/.test(src) && /lost the gate during that rep/.test(src));
-    check(`${f} names a gate that stopped answering`, /has stopped answering/.test(src));
+    check(`${f} says which gate stopped answering (gateBar.ts, run in verify-reachable)`, /gateHelp\(/.test(src));
   }
   check('Repeats cannot start on a gate with no id', /disabled=\{!canTime\}/.test(read('screens/RepeatsScreen.tsx')));
   check('an impossible split is never saved', /if \(!isPlausibleSplit\(run\.splitMs\)\)[\s\S]{0,400}return;[\s\S]*saveRun\(/.test(read('screens/TimerScreen.tsx')) && /isPlausibleSplit\(run\.splitMs\)/.test(prov));

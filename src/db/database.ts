@@ -102,6 +102,25 @@ export async function setMeasuredAudioLatencyMs(ms: number): Promise<void> {
 // toISOString() here filed evening runs under the next day because ISO is UTC —
 // e.g. 8pm Pacific on the 15th is the 16th in UTC. getFullYear/Month/Date are
 // all local, so a run lands under the day it actually happened.
+// Who wants to know that a run was saved or deleted: the Timer's "Today: N runs".
+const runListeners = new Set<() => void>();
+export function onRunsChanged(fn: () => void): () => void {
+  runListeners.add(fn);
+  return () => {
+    runListeners.delete(fn);
+  };
+}
+/** After the write has landed. A listener must never turn a saved run into an error. */
+function runsChanged(): void {
+  for (const fn of runListeners) {
+    try {
+      fn();
+    } catch {
+      /* the run is saved either way */
+    }
+  }
+}
+
 function localDayString(d = new Date()): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -251,6 +270,7 @@ export async function saveRun(r: RunInput): Promise<string> {
   if (drillId) {
     await db.runAsync('UPDATE drills SET last_used_at = ? WHERE id = ?', [now, drillId]);
   }
+  runsChanged();
   return id;
 }
 
@@ -391,6 +411,13 @@ export type RunRow = {
   athlete_group_name: string | null;
   athlete_archived_at: number | null;
 };
+
+/** Today's runs, oldest first: the session being saved into now. */
+export async function getTodayRuns(): Promise<RunRow[]> {
+  const db = await getDb();
+  const s = await db.getFirstAsync<{ id: string }>('SELECT id FROM sessions WHERE name = ?', [localDayString()]);
+  return s ? getRuns(s.id) : [];
+}
 
 export async function getRuns(sessionId: string): Promise<RunRow[]> {
   const db = await getDb();
@@ -580,6 +607,7 @@ export async function deleteRun(id: string): Promise<void> {
     [id],
   );
   await db.runAsync('DELETE FROM runs WHERE id = ?', [id]);
+  runsChanged();
   if (row) {
     const c = await db.getFirstAsync<{ c: number }>(
       'SELECT COUNT(*) AS c FROM runs WHERE session_id = ?',

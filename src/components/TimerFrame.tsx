@@ -51,7 +51,9 @@ export function TimerFrame({
   children?: ReactNode;
 }) {
   const { wide, landscape, insets } = useLayout();
-  const pad = { paddingTop: topPad(insets) };
+  // 2, not the usual 16: the first strip is the 48pt gate bar, whose text is centred, so
+  // its own height already keeps it clear of the clock. Modes does the same.
+  const pad = { paddingTop: topPad(insets, 2) };
 
   if (!wide) {
     return (

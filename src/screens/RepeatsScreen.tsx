@@ -41,7 +41,10 @@ import {
 } from '../ble/repeats';
 import { DRILL_MODE } from '../ble/drills';
 import { resolveKey } from '../ble/catalog';
-import { DiscardBar } from '../components/DiscardBar';
+import { RunActions } from '../components/RunActions';
+import { gateHelp } from '../ble/gateBar';
+import { formatTags } from '../runs/format';
+import { runShareLine } from '../share';
 import { DrillPickerModal } from '../components/DrillPicker';
 import { NoteWithMore } from '../components/InfoSheet';
 import { SetControl } from '../components/SetControl';
@@ -50,7 +53,7 @@ import { getSetting, saveRun, setSetting, type Drill } from '../db/database';
 import { useRoster } from '../roster/RosterProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { usePendingRun } from '../runs/PendingRunProvider';
-import { topPad, useLayout } from '../layout';
+import { mainColumnWidth, readoutSize, topPad, useLayout } from '../layout';
 import {
   CAUTION,
   DESTRUCTIVE,
@@ -60,6 +63,8 @@ import {
 } from '../theme';
 
 const KEEP_AWAKE_TAG = 'equalsplit-repeat';
+const nowMs = () =>
+  typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
 const fmt = (ms: number, dec = 2) => (Math.max(0, ms) / 1000).toFixed(dec);
 const lockoutKey = (key: string) => `repeat_lockout_${key}`;
 
@@ -93,7 +98,14 @@ export default function RepeatsScreen({
    *  The raw trace is separate and dev-only, as on the Timer. */
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const { devMode } = useSettings();
-  const { insets } = useLayout();
+  const layout = useLayout();
+  const { insets, wide } = layout;
+  const readout = wide ? { fontSize: readoutSize(mainColumnWidth(layout)) } : null;
+  /** REST only: the rep whose time is on screen. Set before the save, so a rep that could
+   *  not be saved still shows the time the coach is asked to write down. */
+  const [lastRep, setLastRep] = useState<{ ms: number; name: string; drill: string; runId: string | null } | null>(null);
+  const [discarded, setDiscarded] = useState(false);
+  const [liveMs, setLiveMs] = useState(0);
   const [saving, setSaving] = useState(false);
   const reviewedRef = useRef<RepSet | null>(null);
   const savedRepRef = useRef<unknown>(null);
@@ -148,6 +160,9 @@ export default function RepeatsScreen({
     v2.clearLastRestRep();
     const who = athleteRef.current;
     const dr = drillRef.current;
+    const shown = { ms: rep.ms, name: who?.display_name ?? '', drill: dr?.name ?? '' };
+    setLastRep({ ...shown, runId: null });
+    setDiscarded(false);
     saveRun({
       // DRILL_MODE, not a mode of its own: one time from an app-parameterized
       // drill is a shape that already exists.
@@ -163,7 +178,8 @@ export default function RepeatsScreen({
       rawJson: restRepRawJson(rep),
     })
       .then((runId) => {
-        setDbg(`saved ${fmt(rep.ms)}s ✓ (hand-started)`);
+        // Only if it is still the one on screen: the next rep may have started.
+        setLastRep((r) => (r && r.ms === rep.ms && r.runId === null ? { ...shown, runId } : r));
         v2.finishBeep(rep.gateId, rep.closeUs);
         rosterRef.current.completeRun();
         pendingRef.current.offerRun({
@@ -191,6 +207,19 @@ export default function RepeatsScreen({
     else deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
   }, [live]);
 
+  // REST: the running clock. Display only; the saved time is the engine's.
+  const restLive = v2.restState !== 'idle';
+  useEffect(() => {
+    if (!restLive) return undefined;
+    const t0 = nowMs();
+    setLiveMs(0);
+    const id = setInterval(() => setLiveMs(nowMs() - t0), 33);
+    return () => {
+      clearInterval(id);
+      setLiveMs(0);
+    };
+  }, [restLive]);
+
   const bumpLockout = useCallback(
     (delta: number) => {
       const b = REPEAT_LOCKOUT_BOUNDS[base.key];
@@ -205,6 +234,8 @@ export default function RepeatsScreen({
     setReview(null);
     setDbg('');
     setNote(null);
+    setLastRep(null);
+    setDiscarded(false);
     if (isRest) {
       // A new rep starting settles the previous rep's discard window.
       pending.settleForNextRep();
@@ -242,7 +273,6 @@ export default function RepeatsScreen({
           exact: true,
         }),
       });
-      setDbg(`saved ${review.intervals.length} lap(s) ✓`);
       // The review card is gone the moment this saves, so this line is the only
       // thing that says it happened.
       setNote({
@@ -277,16 +307,11 @@ export default function RepeatsScreen({
       ]}
     >
       {selectedKey == null ? (
-        <View style={styles.setRow}>
-          <SetControl />
-        </View>
+        <SetControl />
       ) : null}
       {header}
 
       <UpNextStrip />
-
-      {/* REST reps are ordinary runs, so they get the ordinary post-run control. */}
-      {isRest ? <DiscardBar /> : null}
 
       {selectedKey == null ? (
         <View style={styles.pickRow}>
@@ -365,7 +390,7 @@ export default function RepeatsScreen({
       ) : null}
 
       <View style={styles.lockRow}>
-        <Text style={styles.lockLabel}>Lockout</Text>
+        <Text style={styles.lockLabel}>Ignore repeat crossings for</Text>
         <Pressable
           onPress={() => bumpLockout(-1)}
           disabled={live}
@@ -383,38 +408,53 @@ export default function RepeatsScreen({
         </Pressable>
       </View>
       <Text style={styles.lockHint}>
-        Ignores a second break within this window, so one crossing is one time.
-        {isRest ? '' : ' Raise it if a walk-back through the beam registers as a lap.'}
+        Keeps one crossing from counting twice.
+        {isRest ? '' : ' Raise it if walking back through the gate counts as a lap.'}
       </Text>
 
-      {live ? (
+      {/* REST: one rep, one time, so it gets the big number the other screens have. */}
+      {isRest ? (
+        <View style={styles.stage}>
+          {live ? <Text style={styles.phase}>Running — the crossing ends it</Text> : null}
+          <Text style={[styles.timer, readout]}>{live ? fmt(liveMs) : fmt(lastRep?.ms ?? 0, 3)}</Text>
+          <Text style={styles.unit}>seconds</Text>
+          {!live && lastRep && formatTags(lastRep.name, lastRep.drill) ? (
+            <Text style={styles.resultTags}>{formatTags(lastRep.name, lastRep.drill)}</Text>
+          ) : null}
+          {!live ? (
+            <RunActions
+              runId={lastRep?.runId ?? null}
+              share={lastRep ? runShareLine(lastRep.name, lastRep.drill, lastRep.ms) : null}
+              discarded={discarded}
+              onDiscard={() => {
+                setDiscarded(true);
+                setLastRep(null);
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
+
+      {live && !isRest ? (
         <View style={styles.liveCard}>
           <Text style={styles.liveKicker}>
-            {isRest
-              ? 'REP RUNNING — CROSSING ENDS IT'
-              : v2.repeatState === 'armed'
-                ? 'WAITING FOR THE FIRST CROSSING'
-                : 'RUNNING'}
+            {v2.repeatState === 'armed' ? 'WAITING FOR THE FIRST CROSSING' : 'RUNNING'}
           </Text>
-          {!isRest ? (
-            <>
-              <Text style={styles.liveCount}>
-                {targetLaps
-                  ? `Lap ${Math.min(liveIntervals.length + 1, targetLaps)} of ${targetLaps}`
-                  : `${liveIntervals.length} lap${liveIntervals.length === 1 ? '' : 's'}`}
-              </Text>
-              {targetLaps && liveIntervals.length > targetLaps ? (
-                <Text style={styles.liveOver}>
-                  {liveIntervals.length - targetLaps} past the target — still running, sort it at
-                  the end
-                </Text>
-              ) : null}
-              {liveIntervals.length ? (
-                <Text style={styles.liveList} numberOfLines={2}>
-                  {liveIntervals.map((i) => `${fmt(i.ms)}s`).join('  ·  ')}
-                </Text>
-              ) : null}
-            </>
+          <Text style={styles.liveCount}>
+            {targetLaps
+              ? `Lap ${Math.min(liveIntervals.length + 1, targetLaps)} of ${targetLaps}`
+              : `${liveIntervals.length} lap${liveIntervals.length === 1 ? '' : 's'}`}
+          </Text>
+          {targetLaps && liveIntervals.length > targetLaps ? (
+            <Text style={styles.liveOver}>
+              {liveIntervals.length - targetLaps} past the target — still running, sort it at
+              the end
+            </Text>
+          ) : null}
+          {liveIntervals.length ? (
+            <Text style={styles.liveList} numberOfLines={2}>
+              {liveIntervals.map((i) => `${fmt(i.ms)}s`).join('  ·  ')}
+            </Text>
           ) : null}
         </View>
       ) : null}
@@ -426,13 +466,7 @@ export default function RepeatsScreen({
       ) : null}
       {!live && !canTime ? (
         <Text style={styles.lockHint}>
-          {!connected
-            ? 'Not connected — tap Connect above.'
-            : v2.phase === 'partial'
-              ? 'Only one gate found — power both gates of this set.'
-              : v2.phase === 'error'
-                ? 'Gate setup did not finish — turn both gates off and on, or reconnect.'
-                : 'Setting up gates…'}
+          {gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates }) ?? 'Waiting for the gate…'}
         </Text>
       ) : null}
 
@@ -594,7 +628,6 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0e1116' },
   content: { paddingHorizontal: 16, paddingBottom: 40 },
   contentEmbedded: { paddingTop: 6 },
-  setRow: { marginBottom: 6 },
   pickRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
   pick: {
     flex: 1,
@@ -607,7 +640,7 @@ const styles = StyleSheet.create({
   pickOn: { backgroundColor: '#1e3a5f', borderColor: INTERACTIVE_STRONG },
   pickText: { color: '#94a3b8', fontSize: 13, fontWeight: '700' },
   pickTextOn: { color: '#dbeafe' },
-  explain: { color: '#64748b', fontSize: 11, lineHeight: 16, marginTop: 8 },
+  explain: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginTop: 8 },
   explainRow: { marginTop: 2 },
   tagBar: {
     backgroundColor: '#161b22',
@@ -641,7 +674,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
   },
-  lockHint: { color: '#475569', fontSize: 11, lineHeight: 16, marginTop: 6 },
+  lockHint: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginTop: 6 },
+  stage: { alignItems: 'center', justifyContent: 'center', paddingTop: 20, paddingBottom: 4, minHeight: 190 },
+  phase: { color: '#e2e8f0', fontSize: 18, fontWeight: '700', marginBottom: 6, textAlign: 'center' },
+  timer: { color: '#fff', fontSize: 72, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  unit: { color: '#94a3b8', fontSize: 14, marginTop: -6 },
+  resultTags: { color: '#94a3b8', fontSize: 15, fontWeight: '600', marginTop: 8 },
   liveCard: {
     marginTop: 16,
     backgroundColor: '#12203a',

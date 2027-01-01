@@ -27,12 +27,13 @@ import { getSetting, saveRun, setSetting } from '../db/database';
 import { formatTags } from '../runs/format';
 import { SetControl } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
-import { DiscardBar } from '../components/DiscardBar';
+import { RunActions } from '../components/RunActions';
+import { gateHelp } from '../ble/gateBar';
 import { resolveKey } from '../ble/catalog';
 import { useRoster } from '../roster/RosterProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { usePendingRun } from '../runs/PendingRunProvider';
-import { runShareLine, shareText } from '../share';
+import { runShareLine } from '../share';
 import { LineupList } from '../components/LineupList';
 import { COLUMN_GAP, mainColumnWidth, readoutSize, topPad, useLayout } from '../layout';
 import {
@@ -41,8 +42,6 @@ import {
   INTERACTIVE,
   INTERACTIVE_SOFT,
   INTERACTIVE_STRONG,
-  LIVE,
-  LIVE_BUSY,
   LIVE_FILL,
 } from '../theme';
 
@@ -95,6 +94,9 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
   const { insets, wide, landscape } = layout;
   // FITTED to the column it sits in; phones keep the fixed 72.
   const readout = wide ? { fontSize: readoutSize(mainColumnWidth(layout)) } : null;
+  /** The saved run whose time is on screen: what Discard under it deletes. */
+  const [shownRunId, setShownRunId] = useState<string | null>(null);
+  const [discarded, setDiscarded] = useState(false);
   const [finishedTags, setFinishedTags] = useState<{ name: string; drill: string } | null>(null);
 
   // Attribution comes from the roster queue; ref so the save effect reads
@@ -154,6 +156,8 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     const run = v2.lastDrillRun;
     if (!run || savedRef.current === run) return;
     savedRef.current = run;
+    setShownRunId(null);
+    setDiscarded(false);
     if (!run.synced) {
       setDbg('gates not time-synced — result withheld (not saved)');
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
@@ -185,7 +189,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
       drillType: dr,
     })
       .then((runId) => {
-        setDbg(`saved ${fmt(run.splitMs, 3)}s ✓`);
+        setShownRunId(runId);
         finishBeep(run.finishGateId, run.finishUs);
         // Advance only once the rep is COMMITTED (see TimerV2Screen).
         roster.completeRun();
@@ -224,14 +228,16 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     setNote('The phone lost the gate during that rep, so it was not timed.');
   }, [v2.droppedRep]);
 
-  const connected = gate.status === 'connected';
+  const help = gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates });
   const idle = v2.drillState === 'idle';
   const running = v2.drillState === 'running';
-  const showResult = !!v2.lastDrillRun && v2.lastDrillRun.synced && idle && !running;
+  const showResult = !discarded && !!v2.lastDrillRun && v2.lastDrillRun.synced && idle && !running;
   const result = showResult ? v2.lastDrillRun : null;
 
   const doArm = useCallback(() => {
     setFinishedTags(null);
+    setShownRunId(null);
+    setDiscarded(false);
     setDbg('');
     setNote(null);
     setLiveMs(0);
@@ -266,18 +272,12 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
           `header` (the drill dropdown) scrolls with the content. Standalone: the
           screen keeps its own inline SetControl exactly as before. */}
       {selectedKey == null ? (
-        <View style={styles.setRow}>
-          <SetControl />
-        </View>
+        <SetControl />
       ) : null}
       {header}
-      <SessionLine />
 
       {/* Who this rep is for + who follows. Tap to jump to anyone. */}
       <UpNextStrip />
-
-      {/* Stays until the next rep is armed. Discard deletes; Keep settles it. */}
-      <DiscardBar />
 
       {/* Drill picker — hidden when the host owns selection, or the same drill
           would be listed twice on one screen. */}
@@ -332,24 +332,20 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
               <Text style={styles.resultTags}>{formatTags(finishedTags.name, finishedTags.drill)}</Text>
             ) : null}
 
-            {result ? (
-              <Pressable
-                onPress={() =>
-                  shareText(runShareLine(finishedTags?.name, finishedTags?.drill, result.splitMs))
-                }
-                style={({ pressed }) => [styles.shareBtn, pressed && styles.dim]}
-              >
-                <Text style={styles.shareBtnText}>⤴  Share</Text>
-              </Pressable>
-            ) : null}
+            <RunActions
+              runId={result ? shownRunId : null}
+              share={result ? runShareLine(finishedTags?.name, finishedTags?.drill, result.splitMs) : null}
+              discarded={discarded && idle}
+              onDiscard={() => {
+                setDiscarded(true);
+                setLiveMs(0);
+              }}
+            />
 
             <Text style={[styles.hint, wide && styles.hintWide]}>
-              {hintFor(connected, v2.phase, v2.drillState, !!result, base)}
+              {hintFor(help, v2.drillState, !!result, base)}
             </Text>
             {note ? <Text style={styles.note}>{note}</Text> : null}
-            {/* "saved 1.234s ✓" was the visible confirmation once. The DiscardBar above
-                now shows the saved rep by name, and the hint says Saved — so this is
-                the trace, and it goes where the Timer's went. */}
             {devMode && dbg ? <Text style={styles.dbg}>{dbg}</Text> : null}
           </View>
 
@@ -375,14 +371,16 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
 }
 
 function setupLine(d: DrillConfig): string {
-  if (d.startGateId === d.countGateId) {
-    return `Gate ${d.startGateId} only · clock starts when it clears · stops after ${d.countN} pass${d.countN === 1 ? '' : 'es'} back through`;
-  }
-  return `Clock starts when Gate ${d.startGateId} clears · stops at Gate ${d.countGateId}${d.countN === 1 ? '' : ` after ${d.countN} passes`}`;
+  const start = `The clock starts when the athlete leaves gate ${d.startGateId}`;
+  const again = d.startGateId === d.countGateId;
+  if (d.countN === 1) return `${start} and stops when they cross gate ${d.countGateId}.`;
+  return `${start} and stops the ${nth(d.countN)} time they cross ${again ? 'it again' : `gate ${d.countGateId}`}.`;
 }
+const nth = (n: number) => (n === 2 ? 'second' : n === 3 ? 'third' : `${n}th`);
 
+/** What the seconds on the stepper do. */
 function lockoutLabel(d: DrillConfig): string {
-  return d.countN > 1 ? 'Lockout between passes' : 'Grace before the stop pass';
+  return d.countN > 1 ? 'Ignore repeat crossings for' : `Ignore gate ${d.countGateId} for the first`;
 }
 
 function phaseLine(state: string): string {
@@ -404,84 +402,16 @@ function progressLine(d: DrillConfig, progress: { counted: number; countN: numbe
   return `pass ${counted} / ${d.countN}`;
 }
 
-function hintFor(
-  connected: boolean,
-  phase: string,
-  state: string,
-  hasResult: boolean,
-  d: DrillConfig,
-): string {
-  if (!connected) return 'Not connected — tap Connect above.';
-  if (phase === 'partial') return 'Only one gate found — power both gates of this set.';
-  // The phase name is a state-machine term and leaked straight into a coach's hint.
-  if (phase === 'error') return 'Gate setup did not finish — tap Retry above.';
-  if (phase !== 'ready') return 'Setting up gates…';
+function hintFor(help: string | null, state: string, hasResult: boolean, d: DrillConfig): string {
+  if (help) return help;
   if (state === 'armed') return 'Have the athlete step into the start gate, hold still, then go.';
   if (state === 'set') return 'Timer starts the instant they leave the start gate.';
   if (state === 'running') return d.countN > 1 ? 'Counting passes…' : 'Waiting for the final pass…';
-  if (hasResult) return 'Saved — tap Run again for the next rep.';
+  if (hasResult) return '';
   return `Arm when the athlete is set at the start gate.`;
 }
 
 // --- shared small components (mirrors the Timer's chrome) -------------------
-
-
-/**
- * The gate session in a coach's words.
- *
- * It read `v2 · ready · 2/2 synced` — three pieces of our vocabulary in a row. "v2" is
- * an engine version nobody outside this repo has a use for, "phase" is a state-machine
- * term, and "synced" describes a clock handshake rather than anything a coach can act
- * on. What they actually need to know is whether both gates are up, and if not, what
- * is missing.
- *
- * The counts survive where they carry information — "1 of 2 ready" says which of the
- * setup steps is still running — but the numbers are gates, not clocks.
- */
-function sessionLabel(phase: string, synced: number, total: number, lost?: string | null): string {
-  // COUNT THE GATES BEFORE SAYING "BOTH". This said "Both gates ready" whenever
-  // total was non-zero, so a session that came up with ONE gate claimed two — the
-  // opposite of the miscount it was meant to prevent, and unfalsifiable from the
-  // screen. `synced` is a count of time-synced gates, which is what makes a gate
-  // usable, so it is fair to call ready; `total` is membership, and only that can
-  // say how many there are.
-  if (phase === 'ready') {
-    if (total >= 2 && synced < total) return 'Gates found — still syncing their clocks';
-    if (total >= 2) return 'Both gates ready';
-    if (total === 1) return 'One gate ready — the other has not joined';
-    return 'Gates ready';
-  }
-  if (phase === 'partial' && lost) return `The ${lost} gate has stopped answering — check its power and distance`;
-  if (phase === 'partial') return 'Only one gate — the other has not joined yet';
-  if (phase === 'error') return 'Gate setup did not finish';
-  if (phase === 'idle') return 'Waiting for gates';
-  // discovering / assigning / syncing are all "still setting up" from the outside,
-  // and which one it is on cannot be acted on differently.
-  return total ? `Setting up gates — ${synced} of ${total} ready` : 'Setting up gates';
-}
-
-function SessionLine() {
-  const v2 = useV2();
-  const gate = useGate();
-  if (gate.status !== 'connected') return null;
-  const synced = v2.gates.filter((g) => g.timeSynced).length;
-  const total = v2.gates.length;
-  const ready = v2.phase === 'ready';
-  // (The controlled SET is shown prominently by <SetControl /> above.)
-  return (
-    <View style={styles.sessionRow}>
-      <View style={[styles.sdot, ready ? styles.sdotOn : styles.sdotBusy]} />
-      <Text style={styles.sessionText}>
-        {sessionLabel(v2.phase, synced, total, v2.gates.find((g) => g.lost)?.role)}
-      </Text>
-      {!ready ? (
-        <Pressable onPress={v2.bringUp} hitSlop={8}>
-          <Text style={styles.sessionAction}>Retry</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
 
 function Stepper({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
   return (
@@ -533,13 +463,6 @@ const styles = StyleSheet.create({
   mainCol: { flex: 55 },
   sideCol: { flex: 45, marginTop: 8 },
   lineupBelow: { marginTop: 12 },
-  setRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
-  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 6 },
-  sdot: { width: 8, height: 8, borderRadius: 4 },
-  sdotOn: { backgroundColor: LIVE },
-  sdotBusy: { backgroundColor: LIVE_BUSY },
-  sessionText: { color: '#8b98a9', fontSize: 12, flex: 1 },
-  sessionAction: { color: INTERACTIVE, fontWeight: '700', fontSize: 12 },
   pickRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
   pick: {
     flex: 1,
@@ -553,7 +476,7 @@ const styles = StyleSheet.create({
   pickActive: { backgroundColor: '#1d4ed8', borderColor: INTERACTIVE_STRONG },
   pickText: { color: '#94a3b8', fontWeight: '700', fontSize: 14 },
   pickTextActive: { color: '#fff' },
-  setup: { color: '#8b98a9', fontSize: 12, marginTop: 8, textAlign: 'center' },
+  setup: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginTop: 10, textAlign: 'center' },
   tuneRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -601,17 +524,7 @@ const styles = StyleSheet.create({
   unitWide: { fontSize: 18, marginTop: -4 },
   progress: { color: INTERACTIVE_SOFT, fontSize: 16, fontWeight: '700', marginTop: 10, fontVariant: ['tabular-nums'] },
   resultTags: { color: '#94a3b8', fontSize: 15, fontWeight: '600', marginTop: 8 },
-  shareBtn: {
-    marginTop: 18,
-    backgroundColor: '#1f2937',
-    borderRadius: 999,
-    paddingHorizontal: 20,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: '#374151',
-  },
-  shareBtnText: { color: '#e2e8f0', fontSize: 14, fontWeight: '700' },
-  hint: { color: '#64748b', fontSize: 13, marginTop: 20, textAlign: 'center', paddingHorizontal: 8 },
+  hint: { color: '#94a3b8', fontSize: 14, marginTop: 20, textAlign: 'center', paddingHorizontal: 8 },
   hintWide: { fontSize: 16 },
   dbg: { color: '#475569', fontSize: 11, marginTop: 8, textAlign: 'center', fontVariant: ['tabular-nums'] },
   // Legible, like the Timer's saveError: a rep that was not written is the worst
