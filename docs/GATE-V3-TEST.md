@@ -79,7 +79,7 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 ## 6b. The b2 to b4 fixes (bug numbers from `BUG-AUDIT.md`)
 - [ ] F1/F2: ball-drop rig on the **Timer**, 40 drops, once with the display on the finish gate and once with it on the start gate. Pass: every split within 7 ms of the middle value on b4. `BALL-DROP.md` has a sheet for a3 and a4, and what each result means.
 - [ ] F1: the running clock on the OLED still looks smooth, with no tearing you would notice.
-- [ ] F3: during a session, switch the gate that says `role=master` in `PEERS` off and on. Wait for "Both gates ready", then time a run. The result is sensible.
+- [ ] F3: during a session, switch the gate that says `role=master` in `PEERS` off and on. Wait for the green dot at the top, then time a run. The result is sensible.
 - [ ] F4: arm with B1 and leave it for 10 minutes. It is still armed.
 - [ ] F8/F9: detection distance 2.5 m and `AUTO_OFF_MIN` 1. The gate stays awake while used, sleeps when left alone, and still says 2.5 m after B1 wakes it.
 - [ ] R1: with a pair in use, switch on a third gate on the same set number. Splits stay sensible.
