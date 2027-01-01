@@ -20,7 +20,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { SheetHost } from './SheetHost';
-import { FAINT, INK, INK_2, INTERACTIVE, LINE, SURFACE } from '../theme';
+import { FAINT, INK, INK_2, INTERACTIVE, LINE, MUTED, SURFACE } from '../theme';
 
 export function LearnMore({
   title,
@@ -83,12 +83,13 @@ export function NoteWithMore({
   note: string;
   title: string;
   body: string | string[];
-  /** faint is the default caption grey; ink is for a note that must be read. */
-  tone?: 'faint' | 'ink';
+  /** faint is the default caption grey; muted is the Settings explanation grey; ink is
+   *  for a note that must be read. */
+  tone?: 'faint' | 'muted' | 'ink';
 }) {
   return (
     <View style={styles.row}>
-      <Text style={[styles.note, tone === 'ink' && styles.noteInk]}>{note}</Text>
+      <Text style={[styles.note, tone === 'muted' && styles.noteMuted, tone === 'ink' && styles.noteInk]}>{note}</Text>
       <LearnMore title={title} body={body} />
     </View>
   );
@@ -97,6 +98,7 @@ export function NoteWithMore({
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   note: { flex: 1, color: FAINT, fontSize: 11.5, lineHeight: 16 },
+  noteMuted: { color: MUTED, fontSize: 13, lineHeight: 18 },
   noteInk: { color: INK_2, fontSize: 12.5, lineHeight: 18 },
   // 44pt tall whatever the text beside it: an inline link is the classic too-small
   // target, and padding is cheaper than a missed tap.

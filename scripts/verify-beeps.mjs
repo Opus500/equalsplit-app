@@ -123,8 +123,16 @@ console.log('4. the sound settings');
   check('Settings shows the controls, only when a gate has them, locked while timing',
     /\{v2\.beepGateIds\.length \? <BeepSettings disabled=\{timingNow\} \/> : null\}/.test(read('screens/SettingsScreen.tsx')));
   const ui = read('components/BeepSettings.tsx');
-  check('with pitch, length, number, test and reset',
-    ['label="Pitch"', 'label="Length"', 'label="Number of beeps"', 'label="Test beep"', 'label="Reset to default"', 'label="Reset all beeps"'].map((x) => ui.includes(x)), Array(6).fill(true));
+  check('with beeps, length, pitch, default and reset',
+    ['label="Beeps"', 'label="Length"', 'label="Pitch"', 'label="Use default"', 'label="Reset all beeps"'].map((x) => ui.includes(x)), Array(5).fill(true));
+  check('every sound is a row with its own play button', /BEEP_EVENTS\.map\(/.test(ui) && /onPress=\{\(\) => v2\.testBeep\(e, shown\)\}/.test(ui) && /onPress=\{\(\) => toggle\(e\)\}/.test(ui), true);
+  check('exact numbers are one tap away', /'Fine tune  ›'/.test(ui) && /\{fine \? \([\s\S]*label="Exact length"[\s\S]*label="Exact pitch"/.test(ui), true);
+  check('picking the word already chosen keeps the exact number', /on \? undefined : onPick\(o\.value\)/.test(ui), true);
+  const snap = (steps, l) => { let wrong = 0; for (const st of steps) if (B.stepOf(steps, st.value) !== st || st.value % l.step || st.value < l.min || st.value > l.max) wrong++; return wrong; };
+  check('each word sets a value that reads back as that word', [snap(B.LENGTH_STEPS, B.BEEP_LIMITS.ms), snap(B.PITCH_STEPS, B.BEEP_LIMITS.hz)], [0, 0]);
+  check('the defaults in words', B.BEEP_EVENTS.map((e) => B.describeSound(e.def)),
+    ['1 short beep', '1 short beep', '1 long beep', '2 short beeps', '1 long beep', '3 medium beeps', '1 short beep', '1 long beep']);
+  check('an unusual pitch is mentioned', B.describeSound({ hz: 3500, ms: 80, count: 2 }), '2 short beeps, high');
 }
 console.log(failures ? `\nRESULT: ${failures} FAILURE(S)` : '\nRESULT: OK');
 process.exitCode = failures ? 1 : 0;

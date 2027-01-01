@@ -29,7 +29,7 @@ import { DistanceSlider } from '../components/DistanceSlider';
 import { BeepSettings } from '../components/BeepSettings';
 import { useV2 } from '../ble/V2Provider';
 import { COLUMN_MAX_WIDTH, topPad, useLayout } from '../layout';
-import { INTERACTIVE } from '../theme';
+import { INK_BRIGHT, INTERACTIVE, INTERACTIVE_FILL, MUTED } from '../theme';
 
 const DONATE_URL = 'https://www.zeffy.com/en-US/donation-form/donate-to-equalsplit';
 
@@ -153,10 +153,8 @@ export default function SettingsScreen({
         <Section title="Gates">
           {roleGates.length ? (
             <>
-            <Text style={styles.help}>
-              How far from each gate a person counts as crossing it. 1.0 m unless you change it;
-              saved on the gate.
-            </Text>
+            <Text style={styles.label}>Trigger distance</Text>
+            <Text style={styles.help}>A person closer than this counts as crossing.</Text>
             <View style={styles.sliders}>
               {roleGates.map((g) => (
                 <DistanceSlider
@@ -166,7 +164,7 @@ export default function SettingsScreen({
                   onCommit={(cm) => commitDistance(g.id as number, cm)}
                   disabled={timingNow || distStatus[g.id as number]?.tone === 'busy'}
                   status={distStatus[g.id as number] ?? null}
-                reading={timingNow ? undefined : liveFor(g.id as number)}
+                  reading={timingNow ? undefined : liveFor(g.id as number)}
                 />
               ))}
             </View>
@@ -178,7 +176,7 @@ export default function SettingsScreen({
           {hasBuzzer ? (
             <View style={roleGates.length ? styles.gatesGap : undefined}>
             <View style={styles.devRow}>
-              <Text style={styles.devLabel}>Beeps on the gate</Text>
+              <Text style={styles.devLabel}>Gate beeps</Text>
               <Switch
                 value={beepsOn}
                 onValueChange={(on) => void v2.setBuzzerEnabled(on).catch(() => {})}
@@ -187,15 +185,13 @@ export default function SettingsScreen({
               />
             </View>
             <Text style={styles.note}>
-              Beeps at power-on, when a run is armed, when button 2 is released, about a second
-              after a time is saved, when a run times out and when a battery is low. Saved on the
-              gates. The start signal always sounds.
+              The start signal still beeps when this is off.
             </Text>
             {v2.beepGateIds.length ? <BeepSettings disabled={timingNow} /> : null}
             {hasStartSignal ? (
               <>
                 <View style={[styles.devRow, { marginTop: 14 }]}>
-                  <Text style={styles.devLabel}>Start signal on the Timer</Text>
+                  <Text style={styles.devLabel}>Start signal</Text>
                   <Switch
                     value={startSignal}
                     onValueChange={setStartSignal}
@@ -204,9 +200,9 @@ export default function SettingsScreen({
                   />
                 </View>
                 <Text style={styles.note}>
-                  The start gate beeps &ldquo;set&rdquo;, waits a random moment, then beeps
-                  &ldquo;go&rdquo;. The time runs from the go beep, so it includes the
-                  athlete&apos;s reaction.
+                  Start runs on the Timer with two beeps from the start gate: &ldquo;set&rdquo;, a
+                  random wait, then &ldquo;go&rdquo;. The time runs from &ldquo;go&rdquo;, so it
+                  includes the athlete&apos;s reaction.
                 </Text>
                 {startSignal ? (
                   <View style={[styles.devRow, { marginTop: 10 }]}>
@@ -232,8 +228,8 @@ export default function SettingsScreen({
                 ) : null}
                 {startSignal ? (
                   <Text style={styles.note}>
-                    Sound takes {(soundDistanceM * SOUND_MS_PER_M).toFixed(1)} ms to reach the athlete
-                    at this distance; that is taken off every start-signal time.
+                    The beep takes {(soundDistanceM * SOUND_MS_PER_M).toFixed(1)} ms to reach the athlete.
+                    That is taken off the time.
                   </Text>
                 ) : null}
               </>
@@ -249,7 +245,7 @@ export default function SettingsScreen({
           off — is in the sheet, unchanged in substance. */}
       <Section title="Runs started at the gate">
         <View style={styles.devRow}>
-          <Text style={styles.devLabel}>Save runs started with the gate&apos;s button</Text>
+          <Text style={styles.devLabel}>Save button-started runs</Text>
           <Switch
             value={logStandalone}
             onValueChange={setLogStandalone}
@@ -259,7 +255,8 @@ export default function SettingsScreen({
         </View>
         <View style={styles.noteRow}>
           <NoteWithMore
-            note="A run started by pressing the button on the gate is saved to History while the phone is connected. Leave off unless you use it."
+            tone="muted"
+            note="Runs started with the gate’s own button go to History when the phone is connected. Leave off if you never use it."
             title="Runs started at the gate"
             body={[
               'When this is on, a run you start on the gate itself — by pressing its button rather than tapping Arm in the app — is rebuilt from the gate’s own events and saved to History, as long as the phone is connected at the time. Runs armed from the app are never affected.',
@@ -278,7 +275,7 @@ export default function SettingsScreen({
       {devVisible ? (
         <Section title="Developer mode">
           <View style={styles.devRow}>
-            <Text style={styles.devLabel}>Show advanced / diagnostic info</Text>
+            <Text style={styles.devLabel}>Show diagnostic info</Text>
             <Switch
               value={devMode}
               onValueChange={setDevMode}
@@ -310,7 +307,7 @@ export default function SettingsScreen({
           onPress={() => Linking.openURL(DONATE_URL).catch(() => {})}
           style={({ pressed }) => [styles.donate, pressed && styles.dim]}
         >
-          <Text style={styles.donateText}>♥  Donate</Text>
+          <Text style={styles.donateText}>Donate</Text>
         </Pressable>
       </Section>
 
@@ -328,9 +325,8 @@ export default function SettingsScreen({
           <Text style={styles.unlockNote}>Developer mode is at the top of Settings.</Text>
         ) : null}
         <Text style={styles.aboutBlurb}>
-          EqualSplit pairs your phone with the start gate over Bluetooth. The gate keeps the
-          authoritative time and hears the finish gate over a direct gate-to-gate radio link, so the
-          phone is never in the timing path. Times are stored locally on your device.
+          The gates do the timing and talk to each other directly, so the
+          phone is never in the timing path. Your times are stored on this phone.
         </Text>
       </Section>
 
@@ -376,17 +372,18 @@ const styles = StyleSheet.create({
   backText: { color: INTERACTIVE, fontSize: 15, fontWeight: '700' },
   title: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 12 },
   section: { backgroundColor: '#161b22', borderRadius: 14, padding: 16, marginBottom: 14 },
-  sectionTitle: { color: '#e2e8f0', fontSize: 16, fontWeight: '700', marginBottom: 8 },
+  sectionTitle: { color: INK_BRIGHT, fontSize: 17, fontWeight: '700', marginBottom: 8 },
   distRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   // 48pt: pressed standing at the track, like every other stepper.
   distBtn: { minWidth: 48, minHeight: 48, borderRadius: 10, backgroundColor: '#243042', alignItems: 'center', justifyContent: 'center' },
-  distBtnText: { color: '#e2e8f0', fontSize: 18, fontWeight: '800' },
-  distVal: { color: '#e2e8f0', fontSize: 15, fontWeight: '700', minWidth: 54, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  distBtnText: { color: INTERACTIVE, fontSize: 18, fontWeight: '800' },
+  distVal: { color: INK_BRIGHT, fontSize: 15, fontWeight: '700', minWidth: 54, textAlign: 'center', fontVariant: ['tabular-nums'] },
   devRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  devLabel: { color: '#cbd5e1', fontSize: 14, flex: 1 },
+  devLabel: { color: INK_BRIGHT, fontSize: 15, flex: 1 },
+  label: { color: INK_BRIGHT, fontSize: 15, fontWeight: '600', marginBottom: 2 },
   sliders: { gap: 18 },
   gatesGap: { marginTop: 22 },
-  help: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginBottom: 12 },
+  help: { color: MUTED, fontSize: 13, lineHeight: 18, marginBottom: 12 },
   debugBtn: {
     marginTop: 12,
     backgroundColor: '#0b0e13',
@@ -397,11 +394,11 @@ const styles = StyleSheet.create({
     borderColor: '#243042',
   },
   debugBtnText: { color: INTERACTIVE, fontWeight: '700', fontSize: 14 },
-  note: { color: '#64748b', fontSize: 11, lineHeight: 16, marginTop: 8 },
+  note: { color: MUTED, fontSize: 13, lineHeight: 18, marginTop: 6 },
   noteRow: { marginTop: 4 },
   dim: { opacity: 0.5 },
-  donate: { backgroundColor: '#db2777', borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  donateText: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  donate: { backgroundColor: INTERACTIVE_FILL, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
+  donateText: { color: INK_BRIGHT, fontSize: 16, fontWeight: '800' },
   aboutRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -409,9 +406,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#1f2733',
   },
-  aboutLabel: { color: '#94a3b8', fontSize: 14 },
-  aboutValue: { color: '#e2e8f0', fontSize: 14, fontWeight: '600' },
-  unlockNote: { color: INTERACTIVE, fontSize: 13, fontWeight: '700', marginTop: 10 },
-  aboutBlurb: { color: '#64748b', fontSize: 12, lineHeight: 18, marginTop: 12 },
+  aboutLabel: { color: INK_BRIGHT, fontSize: 14 },
+  aboutValue: { color: INK_BRIGHT, fontSize: 14, fontWeight: '600' },
+  unlockNote: { color: INK_BRIGHT, fontSize: 13, fontWeight: '700', marginTop: 10 },
+  aboutBlurb: { color: MUTED, fontSize: 13, lineHeight: 18, marginTop: 12 },
 });
 

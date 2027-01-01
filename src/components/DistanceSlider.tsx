@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 
-import { CAUTION, FAINT, INK, INTERACTIVE, LINE, SURFACE_2 } from '../theme';
+import { CAUTION, INK_BRIGHT, INTERACTIVE, LINE, MUTED, SURFACE_2 } from '../theme';
 
 export const DISTANCE_MIN_CM = 30;
 export const DISTANCE_MAX_CM = 400;
@@ -125,17 +125,17 @@ export function DistanceSlider({
       : reading === null
         ? 'Reading the sensor…'
         : sat
-          ? 'Too much sunlight'
+          ? 'Too much sunlight for the sensor right now.'
           : nothing
-            ? 'Nothing in range'
-            : `${formatMetres(reading.distCm)}, ${inside ? 'would trigger' : 'clear'}`;
+            ? 'Nothing in range.'
+            : `Nearest object is ${formatMetres(reading.distCm)} away. ${inside ? 'It would trigger.' : 'It won’t trigger.'}`;
   const cautionLeft = xOf(DISTANCE_CAUTION_CM, trackW) + THUMB / 2;
 
   return (
     <View style={[styles.wrap, disabled && styles.dim]}>
       <View style={styles.head}>
         <Text style={styles.label}>{label}</Text>
-        <Text style={[styles.value, far && styles.valueFar]}>{formatMetres(shown)}</Text>
+        <Text style={styles.value}>{formatMetres(shown)}</Text>
       </View>
       <View
         style={styles.touch}
@@ -171,8 +171,8 @@ export function DistanceSlider({
       ) : null}
       {heldInside ? (
         <Text style={styles.farNote}>
-          Something is sitting inside this distance — a fence, wall or pole, or someone standing in
-          the lane. A gate held like this never sees a crossing.
+          Something is staying inside this distance: a fence, wall, pole or person. The gate
+          can’t see a crossing until it is gone.
         </Text>
       ) : null}
       {far ? (
@@ -184,7 +184,6 @@ export function DistanceSlider({
         <Text
           style={[
             styles.status,
-            status.tone === 'ok' && styles.statusOk,
             status.tone === 'bad' && styles.statusBad,
           ]}
         >
@@ -199,9 +198,8 @@ const styles = StyleSheet.create({
   wrap: { gap: 4 },
   dim: { opacity: 0.5 },
   head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  label: { color: '#cbd5e1', fontSize: 14 },
-  value: { color: INK, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  valueFar: { color: CAUTION },
+  label: { color: INK_BRIGHT, fontSize: 14 },
+  value: { color: INK_BRIGHT, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
   // 48pt tall touch area around a 6pt track: dragged standing at a gate.
   touch: { height: 48, justifyContent: 'center' },
   track: { height: 6, borderRadius: 3, backgroundColor: LINE, overflow: 'hidden' },
@@ -218,12 +216,11 @@ const styles = StyleSheet.create({
     borderColor: SURFACE_2,
   },
   scale: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -6 },
-  scaleText: { color: FAINT, fontSize: 11 },
-  farNote: { color: CAUTION, fontSize: 12, lineHeight: 17 },
-  live: { color: '#cbd5e1', fontSize: 13, fontVariant: ['tabular-nums'] },
-  liveInside: { color: INTERACTIVE, fontWeight: '700' },
+  scaleText: { color: MUTED, fontSize: 12 },
+  farNote: { color: CAUTION, fontSize: 13, lineHeight: 18 },
+  live: { color: MUTED, fontSize: 13, fontVariant: ['tabular-nums'] },
+  liveInside: { color: INK_BRIGHT, fontWeight: '600' },
   liveSun: { color: CAUTION },
-  status: { color: FAINT, fontSize: 12 },
-  statusOk: { color: '#86efac' },
-  statusBad: { color: '#fca5a5', fontWeight: '600' },
+  status: { color: MUTED, fontSize: 13 },
+  statusBad: { color: CAUTION, fontWeight: '600' },
 });

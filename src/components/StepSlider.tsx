@@ -4,7 +4,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { INK, INTERACTIVE, LINE, SURFACE_2 } from '../theme';
+import { INTERACTIVE, LINE, SURFACE_2 } from '../theme';
 
 const THUMB = 28;
 
@@ -91,8 +91,8 @@ export function StepSlider({
 const styles = StyleSheet.create({
   dim: { opacity: 0.5 },
   head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  label: { color: '#cbd5e1', fontSize: 14 },
-  value: { color: INK, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  label: { color: '#ffffff', fontSize: 14 },
+  value: { color: '#ffffff', fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   btn: { width: 48, height: 48, borderRadius: 10, backgroundColor: '#243042', alignItems: 'center', justifyContent: 'center' },
   btnText: { color: '#e2e8f0', fontSize: 18, fontWeight: '800' },

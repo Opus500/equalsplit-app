@@ -9,14 +9,14 @@ export type BeepSound = { hz: number; ms: number; count: number };
 
 /** Index = the event number on the wire. Defaults match EV_DEFAULT in gate-g2.ino. */
 export const BEEP_EVENTS: readonly { label: string; def: BeepSound }[] = [
-  { label: 'Power on', def: { hz: 2000, ms: 60, count: 1 } },
-  { label: 'Armed', def: { hz: 2000, ms: 80, count: 1 } },
-  { label: 'Button 2 release', def: { hz: 2000, ms: 300, count: 1 } },
-  { label: 'Finish', def: { hz: 2000, ms: 120, count: 2 } },
-  { label: 'Timeout', def: { hz: 2000, ms: 400, count: 1 } },
-  { label: 'Low battery', def: { hz: 2000, ms: 150, count: 3 } },
-  { label: '“Set”', def: { hz: 2000, ms: 100, count: 1 } },
-  { label: '“Go”', def: { hz: 2000, ms: 300, count: 1 } },
+  { label: 'Gate turned on', def: { hz: 2000, ms: 60, count: 1 } },
+  { label: 'Gate armed', def: { hz: 2000, ms: 80, count: 1 } },
+  { label: 'Button 2 released', def: { hz: 2000, ms: 300, count: 1 } },
+  { label: 'Run finished', def: { hz: 2000, ms: 120, count: 2 } },
+  { label: 'Run timed out', def: { hz: 2000, ms: 400, count: 1 } },
+  { label: 'Battery low', def: { hz: 2000, ms: 150, count: 3 } },
+  { label: 'Start signal: “set”', def: { hz: 2000, ms: 100, count: 1 } },
+  { label: 'Start signal: “go”', def: { hz: 2000, ms: 300, count: 1 } },
 ];
 
 export const BEEP_LIMITS = {
@@ -46,3 +46,26 @@ export function unpackSound(v: number): BeepSound | null {
 }
 export const sameSound = (a: BeepSound | undefined, b: BeepSound | undefined): boolean =>
   !!a && !!b && a.hz === b.hz && a.ms === b.ms && a.count === b.count;
+
+// The same numbers in words. Each step covers a range, so a sound set to an exact number
+// still shows as the nearest word, and picking a word sets the value in the middle of it.
+type Step = { label: string; value: number; upTo: number };
+export const LENGTH_STEPS: readonly Step[] = [
+  { label: 'Short', value: 80, upTo: 120 },
+  { label: 'Medium', value: 200, upTo: 290 },
+  { label: 'Long', value: 400, upTo: Infinity },
+];
+export const PITCH_STEPS: readonly Step[] = [
+  { label: 'Low', value: 1500, upTo: 1750 },
+  { label: 'Medium', value: 2000, upTo: 2500 },
+  { label: 'High', value: 3000, upTo: Infinity },
+];
+export const stepOf = (steps: readonly Step[], v: number): Step => steps.find((s) => v <= s.upTo) ?? steps[steps.length - 1];
+
+/** "2 short beeps", "1 long beep, high". Medium pitch is the normal one and goes unsaid. */
+export function describeSound(s: BeepSound): string {
+  const pitch = stepOf(PITCH_STEPS, s.hz).label;
+  return `${s.count} ${stepOf(LENGTH_STEPS, s.ms).label.toLowerCase()} beep${s.count === 1 ? '' : 's'}${
+    pitch === 'Medium' ? '' : `, ${pitch.toLowerCase()}`
+  }`;
+}
