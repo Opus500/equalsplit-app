@@ -1,4 +1,4 @@
-// The gate's eight sounds, as the app sets them (v3 boards, gate-g2-b8 on).
+// The gate's sounds, as the app sets them (v3 boards, gate-g2-b8 on; the ninth from b14).
 //
 // Pitch, length and count are the coach's. Loudness is not: the gate fixes it per sound.
 // The gate keeps the values, so they hold for runs started with its buttons too.
@@ -15,9 +15,16 @@ export const BEEP_EVENTS: readonly { label: string; def: BeepSound }[] = [
   { label: 'Run finished', def: { hz: 2000, ms: 120, count: 2 } },
   { label: 'Run timed out', def: { hz: 2000, ms: 400, count: 1 } },
   { label: 'Battery low', def: { hz: 2000, ms: 150, count: 3 } },
-  { label: 'Start signal: “set”', def: { hz: 2000, ms: 100, count: 1 } },
-  { label: 'Start signal: “go”', def: { hz: 2000, ms: 300, count: 1 } },
+  { label: 'GO beep start: “set”', def: { hz: 2000, ms: 100, count: 1 } },
+  { label: 'GO beep start: GO', def: { hz: 2000, ms: 800, count: 1 } },
+  { label: 'GO beep start: “on your marks”', def: { hz: 2000, ms: 100, count: 1 } },
 ];
+export const EV_SET = 6;
+export const EV_MARKS = 8;
+/** The order they are heard in, which is not the order they were added in. */
+export const BEEP_ORDER: readonly number[] = [0, 1, 2, 3, 4, 5, EV_MARKS, EV_SET, 7];
+/** How many of them a gate knows. fw_ver 5 (FW_MODE2) brought the ninth. */
+export const beepCountOf = (fwVer: number | undefined): number => ((fwVer ?? 0) >= 5 ? BEEP_EVENTS.length : 8);
 
 export const BEEP_LIMITS = {
   hz: { min: 1000, max: 4000, step: 50 },
@@ -49,11 +56,12 @@ export const sameSound = (a: BeepSound | undefined, b: BeepSound | undefined): b
 
 // The same numbers in words. Each step covers a range, so a sound set to an exact number
 // still shows as the nearest word, and picking a word sets the value in the middle of it.
-type Step = { label: string; value: number; upTo: number };
+type Step = { label: string; value: number; upTo: number; words?: string };
 export const LENGTH_STEPS: readonly Step[] = [
   { label: 'Short', value: 80, upTo: 120 },
   { label: 'Medium', value: 200, upTo: 290 },
-  { label: 'Long', value: 400, upTo: Infinity },
+  { label: 'Long', value: 400, upTo: 600 },
+  { label: 'Longest', value: 800, upTo: Infinity, words: 'very long' },
 ];
 export const PITCH_STEPS: readonly Step[] = [
   { label: 'Low', value: 1500, upTo: 1750 },
@@ -65,7 +73,8 @@ export const stepOf = (steps: readonly Step[], v: number): Step => steps.find((s
 /** "2 short beeps", "1 long beep, high". Medium pitch is the normal one and goes unsaid. */
 export function describeSound(s: BeepSound): string {
   const pitch = stepOf(PITCH_STEPS, s.hz).label;
-  return `${s.count} ${stepOf(LENGTH_STEPS, s.ms).label.toLowerCase()} beep${s.count === 1 ? '' : 's'}${
+  const len = stepOf(LENGTH_STEPS, s.ms);
+  return `${s.count} ${len.words ?? len.label.toLowerCase()} beep${s.count === 1 ? '' : 's'}${
     pitch === 'Medium' ? '' : `, ${pitch.toLowerCase()}`
   }`;
 }

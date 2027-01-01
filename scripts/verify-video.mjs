@@ -105,6 +105,7 @@ console.log('\n2. TIME SOURCE is read through one helper');
   const rest = restRepRawJson({ ms: 64000, closeUs: 1, closeAtMs: 1, lockoutMs: 1000, gateId: 1 });
   check('a rest rep reports hand', runTimeSource(rest), 'hand');
   check('and repeats.ts still reads its start as a tap', runStartSource(rest), 'tap');
+  check('a GO beep or button 2 start is its own source, whatever timed it', ['buzzer', 'button'].map((s) => runTimeSource(JSON.stringify({ engine: 'v2', startSource: s, timeSource: 'gate' }))), ['go', 'go']);
 
   // Silence is never a claim.
   check('an ordinary run says nothing', runTimeSource('{"engine":"v2"}'), null);

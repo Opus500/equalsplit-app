@@ -36,7 +36,7 @@ export const VIDEO_MODE = 5;
  * Distinct from repeats.ts's `runStartSource`, which describes only the START of a
  * rep (a tap) whose finish is still a gate edge. A video run is video at BOTH ends.
  */
-export type TimeSource = 'gate' | 'hand' | 'video';
+export type TimeSource = 'gate' | 'hand' | 'video' | 'go';
 
 /**
  * Read a run's time source back from storage. ONE helper, so History, the chart
@@ -52,6 +52,9 @@ export function runTimeSource(raw: string | null | undefined): TimeSource | null
   try {
     const v = JSON.parse(raw);
     if (v?.timeSource === 'video' || v?.engine === 'video') return 'video';
+    // The clock started on a GO (the gate's beep, or button 2 let go), so the time has the
+    // athlete's reaction in it. Gate-accurate, but not the same thing as gate to gate.
+    if (v?.startSource === 'buzzer' || v?.startSource === 'button') return 'go';
     if (v?.timeSource === 'hand') return 'hand';
     if (v?.timeSource === 'gate') return 'gate';
     // A rest rep predates this field: hand-started, gate-finished. Reported as

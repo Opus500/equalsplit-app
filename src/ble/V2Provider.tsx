@@ -45,10 +45,13 @@ import {
   buildFinishAt,
   buildTryBeep,
   buildStartSignal,
+  buildFullStart,
+  buildCarried,
   buildPreview,
   type DistReading,
   type GateHw,
   type SignalRun,
+  type SignalCue,
   type SignalState,
   PARAM_THRESHOLD_CM,
   type V2Frame,
@@ -85,11 +88,15 @@ import {
   GI_BUZZER_ON,
   GI_LOW_BATT,
   GI_SA_ACTIVE,
+  FW_MODE2,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
 import { GateBeeps } from './gateBeeps';
-import { PARAM_BEEP_BASE, packSound, sameSound, type BeepSound } from './beepSettings';
-import { sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
+import {
+  BEEP_EVENTS, EV_MARKS, EV_SET, PARAM_BEEP_BASE, beepCountOf, packSound, sameSound, type BeepSound,
+} from './beepSettings';
+import { pickWait, type StartDelays } from './startPlan';
+import { SENSOR_WAIT_MS, sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
 import { saveRun } from '../db/database';
@@ -150,6 +157,10 @@ type StatusView = {
   setNumber: number;
   rebootPending: boolean;
 };
+
+/** The countdown: what has been heard, and when the next beep is due (perfNow), if known.
+ *  full = false on older v3 firmware, which has no "on your marks". */
+export type SignalCueView = { cue: SignalCue; nextAt: number | null; full: boolean };
 
 /** A rep that was armed or running when the phone lost its gate. */
 export type DroppedRep = { kind: 'timer' | 'drill'; at: number };
@@ -236,7 +247,12 @@ export type V2ContextValue = {
   /** Start-signal run (rev 3 start gate): "set", random wait, "go". */
   signalState: SignalState;
   lastSignalRun: SignalRun | null;
-  startSignal: (soundCompMs: number, minMs?: number, maxMs?: number) => void;
+  /** Starts the countdown: "on your marks", "set", go, all from the start gate. */
+  startSignal: (soundCompMs: number, delays: StartDelays) => void;
+  /** Where the countdown is, for the words on screen. null when none is running. */
+  signalCue: SignalCueView | null;
+  /** When the last start failed because its beeps never came. */
+  signalFailedAt: number | null;
   cancelSignal: () => void;
   /** The run is SAVED: the finish beep on both gates, about a second after the crossing
    *  (rev 3; obeys the gate's buzzer setting; silent if a new rep has begun). finishUs is
@@ -315,9 +331,19 @@ export function V2Provider({ children }: { children: ReactNode }) {
   hwRef.current = hw;
   const [signalState, setSignalState] = useState<SignalState>('idle');
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
+  const [signalCue, setSignalCue] = useState<SignalCueView | null>(null);
+  const [signalFailedAt, setSignalFailedAt] = useState<number | null>(null);
+  const signalPlanRef = useRef<{ setMs: number; goMaxMs: number } | null>(null);
+  const signalTimers = useRef<ReturnType<typeof setTimeout>[]>([]); // the older start's wait, and the copies
+  const signalWatch = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const signalSeq = useRef(Math.floor(Math.random() * 256)); // random, so an app restart never repeats one
   // When each g2 gate last reported on itself (perfNow), keyed by gate id.
   const hwHeardRef = useRef<Record<number, number>>({});
   const dropRestRepRef = useRef<(gateId: number) => boolean>(() => false);
+  // Defined further down, and called from the event stream above them.
+  const endCountdownRef = useRef<() => void>(() => {});
+  const callOffSignalRef = useRef<() => void>(() => {});
+  const beepHeardNowRef = useRef<(cue: SignalCue) => void>(() => {});
   const [armPending, setArmPending] = useState(false);
   const armPendingRef = useRef(armPending);
   armPendingRef.current = armPending;
@@ -501,6 +527,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
     const observer = observerRef.current;
     observer.onRun = (run) => {
       setLastStandaloneRun(run);
+      // Button 2 is the coach timing whoever is up, so the Timer saves it, with the athlete and
+      // drill it is showing (TimerScreen). Button 1 stays here.
+      if (run.button === 2) return;
       if (!run.synced) {
         pushLog(`standalone run withheld (gates not synced)`);
         return;
@@ -629,7 +658,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
           }
           break;
         case 'buzzer': {
+          const before = signalRef.current.cue;
           const run = signalRef.current.ingest(f);
+          if (signalRef.current.cue !== before) beepHeardNowRef.current(signalRef.current.cue);
+          if (signalRef.current.state !== 'waiting') endCountdownRef.current();
           setSignalState(signalRef.current.state);
           if (run) setLastSignalRun(run);
           break;
@@ -647,7 +679,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
             engine.onBeamBreak(f.gateId, f.micros, atMs);
             setEngineState(engine.state);
           }
-          if (signalRef.current.state === 'running') {
+          if (signalRef.current.state !== 'idle') { // before go too: that is how a false start shows
             const run = signalRef.current.ingest(f);
             setSignalState(signalRef.current.state);
             if (run) setLastSignalRun(run);
@@ -664,7 +696,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
           setRestState(rest.state);
           setRepeatDiag({ ...(rest.state !== 'idle' || rest.diag.beam > repeat.diag.beam ? rest.diag : repeat.diag) });
           // The gate ignores a crossing while it shows STARTING, so the observer must too.
-          if (observer.state !== 'armed' || !slowGates(hwRef.current).length) {
+          // From fw_ver 5 the gate says when it stops being armed, so there is nothing to infer.
+          if (observer.exact || observer.state !== 'armed' || !slowGates(hwRef.current).length) {
             observer.onBeam(f.edge, f.gateId, f.micros, atMs);
           }
           break;
@@ -675,9 +708,22 @@ export function V2Provider({ children }: { children: ReactNode }) {
             drill.state === 'idle' &&
             repeat.state === 'idle' &&
             rest.state === 'idle' &&
-            signalRef.current.state === 'idle'
+            signalRef.current.state === 'idle' &&
+            (hwRef.current[f.gateId]?.fwVer ?? 0) < FW_MODE2 // the rest say what the press did
           ) {
             observer.press(f.gateId, atMs);
+          }
+          break;
+        case 'gateRun':
+          if (
+            f.says === 'stopped' ||
+            (engine.state === 'idle' &&
+              drill.state === 'idle' &&
+              repeat.state === 'idle' &&
+              rest.state === 'idle' &&
+              signalRef.current.state === 'idle')
+          ) {
+            observer.gateRun(f.gateId, f.says, f.micros, atMs);
           }
           break;
         default:
@@ -846,6 +892,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         setDrillState('idle');
         setDrillRunning(null);
         setDrillProgress(null);
+        endCountdownRef.current();
         signalRef.current.reset();
         setSignalState('idle');
         setHw({});
@@ -960,11 +1007,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     setDrillState(drillRef.current.state);
     setDrillRunning(null);
     setDrillProgress(null);
-    if (signalRef.current.state !== 'idle') {
-      signalRef.current.reset();
-      setSignalState('idle');
-      sendFrame(buildStartSignal(START_ID, 0, 0)).catch(() => {}); // no "go" for nobody
-    }
+    if (signalRef.current.state !== 'idle') callOffSignalRef.current(); // no "go" for nobody
+    setSignalFailedAt(null);
     restRef.current.reset();
     setRestState(restRef.current.state);
     if (repeatRef.current.state !== 'idle') {
@@ -976,6 +1020,61 @@ export function V2Provider({ children }: { children: ReactNode }) {
       pushLog(`rep set ended by another start (${laps} lap(s) kept for review)`);
     }
   }, [pushLog, sendFrame]);
+
+  // ---- g2: the GO beep start ----------------------------------------------
+  /** No more copies, no watchdog, no words: go was heard, or the start is off. */
+  const endCountdown = useCallback(() => {
+    signalTimers.current.forEach(clearTimeout);
+    signalTimers.current = [];
+    if (signalWatch.current) clearTimeout(signalWatch.current);
+    signalWatch.current = null;
+    setSignalCue(null);
+  }, []);
+  endCountdownRef.current = endCountdown;
+  /** Each message three times: the link between the gates has no acknowledgement. */
+  const sendThrice = useCallback(
+    (bytes: Uint8Array) => {
+      const send = () => void sendFrame(bytes).catch(() => {});
+      send();
+      for (const ms of [60, 120]) signalTimers.current.push(setTimeout(send, ms));
+    },
+    [sendFrame],
+  );
+  const callOffSignal = useCallback(() => {
+    endCountdown();
+    signalRef.current.reset();
+    setSignalState('idle');
+    const off = buildStartSignal(GATE_ID_ALL, 0, 0);
+    const fw = hwRef.current[START_ID]?.fwVer ?? null;
+    // A start gate that has gone quiet may be either kind, so it gets both.
+    if (fw === null || fw >= FW_MODE2) sendThrice(buildCarried(off));
+    if (fw === null || fw < FW_MODE2) void sendFrame(off).catch(() => {});
+  }, [endCountdown, sendThrice, sendFrame]);
+  callOffSignalRef.current = callOffSignal;
+  /** The next beep is due in `ms`. If 3 s later nothing has come, the gate is not playing. */
+  const expectBeep = useCallback(
+    (ms: number) => {
+      if (signalWatch.current) clearTimeout(signalWatch.current);
+      signalWatch.current = setTimeout(() => {
+        pushLog('start: no beep from the start gate');
+        callOffSignalRef.current();
+        setSignalFailedAt(Date.now());
+      }, ms + 3000);
+    },
+    [pushLog],
+  );
+  beepHeardNowRef.current = (cue) => {
+    const plan = signalPlanRef.current;
+    if (!plan) return;
+    // A sound can last 5 s (five beeps of a second), and the waits count from its end.
+    const lengthMs = (event: number) => {
+      const s = beepHeardRef.current[`${START_ID}:${event}`]?.sound ?? BEEP_EVENTS[event].def;
+      return s.ms * s.count + 100 * (s.count - 1);
+    };
+    const nextIn = cue === 'marks' ? lengthMs(EV_MARKS) + plan.setMs : lengthMs(EV_SET) + plan.goMaxMs;
+    expectBeep(nextIn);
+    setSignalCue((c) => ({ cue, nextAt: cue === 'marks' ? perfNow() + nextIn : null, full: c?.full ?? true }));
+  };
 
   // ---- g2: beeps for app-timed reps (gateBeeps.ts) ------------------------
   // The gate beeps by itself only for its own B1/B2 runs. An app rep is the app's to
@@ -1393,31 +1492,53 @@ export function V2Provider({ children }: { children: ReactNode }) {
   }, [waitingForStart, hw, cancelPendingArm, standDown, sendFrame, pushLog, sayNotReady]);
 
   // ---- g2: start signal, beeps, buzzer setting ---------------------------
-  const startSignalNow = useCallback(
-    (soundCompMs: number, minMs = 1500, maxMs = 3000) => {
-      standDown();
-      signalRef.current.arm(soundCompMs);
-      setSignalState(signalRef.current.state);
-      sendFrame(buildStartSignal(START_ID, minMs, maxMs)).catch((e) => {
-        pushLog(`start signal failed: ${String(e)}`);
-        signalRef.current.reset();
-        setSignalState('idle');
-      });
-      pushLog(`start signal (comp ${soundCompMs.toFixed(1)} ms)`);
-    },
-    [sendFrame, pushLog, standDown],
-  );
   const startSignal = useCallback(
-    (soundCompMs: number, minMs = 1500, maxMs = 3000) =>
-      afterSensorsReady(() => startSignalNow(soundCompMs, minMs, maxMs), 'start signal'),
-    [afterSensorsReady, startSignalNow],
+    (soundCompMs: number, delays: StartDelays) => {
+      const tappedAt = perfNow();
+      const marksMs = pickWait(delays.marks);
+      const setMs = pickWait(delays.set);
+      afterSensorsReady(() => {
+        standDown();
+        endCountdown(); // copies of a cancel still on their way would stop this one
+        // The coach's wait began with the tap, not when the sensors were ready.
+        // Longer than the sensors are ever given means this is "Try again": wait in full.
+        const since = perfNow() - tappedAt;
+        const left = (ms: number) => Math.max(0, Math.round(ms - (since > SENSOR_WAIT_MS + 100 ? 0 : since)));
+        const { min: goMinMs, max: goMaxMs } = delays.go;
+        const full = (hwRef.current[START_ID]?.fwVer ?? 0) >= FW_MODE2;
+        signalPlanRef.current = { setMs, goMaxMs };
+        signalRef.current.arm(soundCompMs, goMinMs);
+        setSignalState(signalRef.current.state);
+        if (full) {
+          const wait = left(marksMs);
+          signalSeq.current = (signalSeq.current + 1) & 0xff;
+          sendThrice(buildCarried(buildFullStart(START_ID, { marksMs: wait, setMs, goMinMs, goMaxMs }, signalSeq.current)));
+          setSignalCue({ cue: 'none', nextAt: perfNow() + wait, full });
+          expectBeep(wait);
+        } else {
+          // Older v3 firmware plays "set" the moment it is asked, so the phone does the waiting.
+          const wait = left(marksMs + setMs);
+          setSignalCue({ cue: 'none', nextAt: perfNow() + wait, full });
+          signalTimers.current.push(
+            setTimeout(() => {
+              signalRef.current.setAsked();
+              void sendFrame(buildStartSignal(START_ID, goMinMs, goMaxMs)).catch(() => {});
+              setSignalCue({ cue: 'set', nextAt: null, full });
+              expectBeep(goMaxMs + 1000);
+            }, wait),
+          );
+        }
+        pushLog(`start: marks ${marksMs} ms, set ${setMs} ms, go ${goMinMs}-${goMaxMs} ms${full ? '' : ' (older gate)'}`);
+      }, 'start');
+    },
+    [afterSensorsReady, standDown, endCountdown, sendThrice, expectBeep, sendFrame, pushLog],
   );
   const cancelSignal = useCallback(() => {
     cancelPendingArm();
-    signalRef.current.reset();
-    setSignalState('idle');
-    sendFrame(buildStartSignal(START_ID, 0, 0)).catch(() => {});
-  }, [sendFrame, cancelPendingArm]);
+    callOffSignal();
+  }, [cancelPendingArm, callOffSignal]);
+  // Gone with the provider: a timer must not write to a link that has closed.
+  useEffect(() => () => endCountdownRef.current(), []);
   const setBuzzerEnabled = useCallback(
     async (on: boolean) => {
       await sendFrame(buildSetParam(GATE_ID_ALL, PARAM_BUZZER_ENABLE, on ? 1 : 0, true));
@@ -1447,7 +1568,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   }, [sendFrame]);
   const setBeepSound = useCallback(
     async (event: number, sound: BeepSound): Promise<number[]> => {
-      const ids = beepGateIdsRef.current;
+      const ids = beepGateIdsRef.current.filter((id) => event < beepCountOf(hwRef.current[id]?.fwVer));
       const seq = (beepWriteRef.current[event] = (beepWriteRef.current[event] ?? 0) + 1);
       const writeAt = perfNow();
       const left = () =>
@@ -1473,7 +1594,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
   );
   const testBeep = useCallback(
     (event: number, sound: BeepSound) => {
-      for (const id of beepGateIdsRef.current) sendFrame(buildTryBeep(id, event, sound)).catch(() => {});
+      for (const id of beepGateIdsRef.current) {
+        if (event < beepCountOf(hwRef.current[id]?.fwVer)) sendFrame(buildTryBeep(id, event, sound)).catch(() => {});
+      }
     },
     [sendFrame],
   );
@@ -1581,6 +1704,8 @@ export function V2Provider({ children }: { children: ReactNode }) {
     signalState,
     lastSignalRun,
     startSignal,
+    signalCue,
+    signalFailedAt,
     cancelSignal,
     finishBeep,
     cancelFinishBeep,

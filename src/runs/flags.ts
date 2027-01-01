@@ -16,3 +16,20 @@ export function runFlag(status: string, rawJson: string | null | undefined): str
   }
   return CHECK_TIME;
 }
+
+/** A GO-started run's splits in words, for the lists that show one time per run. */
+export function goNote(rawJson: string | null | undefined): string | null {
+  try {
+    const v = rawJson ? JSON.parse(rawJson) : null;
+    if (v?.startSource !== 'buzzer' && v?.startSource !== 'button') return null;
+    const s = (ms: unknown) => (typeof ms === 'number' ? (ms / 1000).toFixed(2) : null);
+    const parts = [
+      v.startSource === 'buzzer' ? 'GO beep' : 'button 2 start',
+      s(v.split1Ms) && `${s(v.split1Ms)} to gate 1`,
+      s(v.split2Ms) && `${s(v.split2Ms)} between gates`,
+    ];
+    return parts.filter(Boolean).join(' · ');
+  } catch {
+    return null;
+  }
+}

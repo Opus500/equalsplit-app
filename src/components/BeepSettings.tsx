@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
-  BEEP_EVENTS, LENGTH_STEPS, PITCH_STEPS, describeSound, sameSound, stepOf, type BeepSound,
+  BEEP_EVENTS, BEEP_ORDER, LENGTH_STEPS, beepCountOf, PITCH_STEPS, describeSound, sameSound, stepOf, type BeepSound,
 } from '../ble/beepSettings';
 import { useV2 } from '../ble/V2Provider';
 import { CAUTION, INK_BRIGHT, INTERACTIVE, INTERACTIVE_FILL, LINE, MUTED } from '../theme';
@@ -29,7 +29,10 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
   const saveSeq = useRef(0);
 
   // Ask until every gate has described every sound. A gate stays quiet while timing.
-  const known = beepGateIds.every((id) => BEEP_EVENTS.every((_, e) => beepSounds[id]?.[e]));
+  const countOf = (id: number) => beepCountOf(v2.hw[id]?.fwVer);
+  const known = beepGateIds.every((id) => BEEP_EVENTS.every((_, e) => e >= countOf(id) || beepSounds[id]?.[e]));
+  // A sound no connected gate has is not listed.
+  const rows = BEEP_ORDER.filter((e) => beepGateIds.some((id) => e < countOf(id)));
   useEffect(() => {
     if (known || disabled || !connected) return undefined;
     requestBeepSounds();
@@ -61,7 +64,7 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
     setResetting(true);
     setAllStatus({ text: 'Resetting…' });
     const missed = new Set<number>();
-    for (let e = 0; e < BEEP_EVENTS.length; e++) {
+    for (const e of rows) {
       for (const id of await v2.setBeepSound(e, BEEP_EVENTS[e].def)) missed.add(id);
     }
     setResetting(false);
@@ -70,7 +73,8 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
 
   return (
     <View style={styles.wrap}>
-      {BEEP_EVENTS.map((ev, e) => {
+      {rows.map((e) => {
+        const ev = BEEP_EVENTS[e];
         const isOpen = open === e;
         const reported = reportedFor(e);
         const mine = isOpen ? draft : null;

@@ -57,20 +57,20 @@ const Y_PAD = 0.12;
  * reason migrations.ts restates ENGINE_DRILL_LABELS. The canonical definition —
  * and the raw_json reader that produces it — is src/video/timing.ts.
  */
-export type TimeSource = 'gate' | 'hand' | 'video';
+export type TimeSource = 'gate' | 'hand' | 'video' | 'go';
 
 /**
  * Which SERIES a time source belongs to — the grouping key, not the source itself.
  *
- * Two values, not three, and that is the whole of the merge: 'timed' holds gate and
- * video together, 'hand' stays alone. Kept as a named type rather than an inline
+ * 'timed' holds gate and video together. 'hand' stays alone, and so does 'go': a time that
+ * starts at a GO has the athlete's reaction in it, a few tenths a gate-to-gate time does not. Kept as a named type rather than an inline
  * ternary so the rule has one home and a test can point at it.
  */
-export type SeriesGroup = 'timed' | 'hand';
+export type SeriesGroup = 'timed' | 'hand' | 'go';
 
 /** See SeriesGroup. Unknown folds to gate before it gets here. */
 export function sourceGroup(source: TimeSource): SeriesGroup {
-  return source === 'hand' ? 'hand' : 'timed';
+  return source === 'hand' || source === 'go' ? source : 'timed';
 }
 
 export type ProgressionRun = {
@@ -183,7 +183,7 @@ export type Progression = {
 };
 
 /** Stable reporting order for Series.sources. */
-const ORDERED_SOURCES: TimeSource[] = ['gate', 'video', 'hand'];
+const ORDERED_SOURCES: TimeSource[] = ['gate', 'video', 'hand', 'go'];
 
 function isUsable(r: ProgressionRun): boolean {
   return Number.isFinite(r.elapsedMs) && r.elapsedMs > 0;
@@ -325,14 +325,13 @@ export function buildProgression(runs: ProgressionRun[]): Progression {
  * Display title for a series.
  *
  * The drill's own name, with a suffix only where two series of the SAME drill can
- * sit side by side in the pager — which since the merge is the hand-started case
- * alone. A video series is titled "30m" like any other, because it is the athlete's
+ * sit side by side in the pager — hand-started and GO-started runs. A video series is titled "30m" like any other, because it is the athlete's
  * 30m; which runs came off a phone is said per POINT, where the difference actually
  * applies, rather than in a heading that would also be describing the gate runs
  * sharing the line.
  */
 export function seriesTitle(s: Series): string {
-  return s.group === 'hand' ? `${s.drillName} · hand start` : s.drillName;
+  return s.group === 'hand' ? `${s.drillName} · hand start` : s.group === 'go' ? `${s.drillName} · GO start` : s.drillName;
 }
 
 /** How one point was timed, for the chart readout. Gate is unlabelled — it is the
@@ -340,6 +339,7 @@ export function seriesTitle(s: Series): string {
 export function pointSourceLabel(source: TimeSource): string | null {
   if (source === 'video') return 'video-timed';
   if (source === 'hand') return 'hand-started';
+  if (source === 'go') return 'started on GO';
   return null;
 }
 

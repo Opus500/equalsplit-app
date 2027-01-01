@@ -284,12 +284,15 @@ console.log('\n7. the provider and screens use all this');
   }
   check('Repeats cannot start on a gate with no id', /disabled=\{!canTime\}/.test(read('screens/RepeatsScreen.tsx')));
   const tm = read('screens/TimerScreen.tsx');
-  check('a time the gates could not agree on is never saved', (tm.match(/judged === 'no-sync'\) \{\s*withhold\(\);\s*return;/g) ?? []).length, 2);
+  check('a time the gates could not agree on is never saved', (tm.match(/judged === 'no-sync'\) \{\s*withhold\(\);\s*return;/g) ?? []).length, 3);
   check('and leaves no clock behind that looks like a result', /const withhold = useCallback\(\(\) => \{\s*setShown\(null\);\s*setLiveMs\(0\);/.test(tm));
   check('a run to be checked is saved as suspect, on all three paths', [/status: r\.flag \? 'suspect' : 'valid'/.test(tm), /status: judged === 'check' \? 'suspect' : 'valid'/.test(read('screens/DrillsScreen.tsx')), /status: judged === 'ok' \? 'valid' : 'suspect'/.test(prov)], [true, true, true]);
   check('the number on screen is the number saved', /ms: r\.totalMs,/.test(tm) && /totalMs: r\.totalMs,/.test(tm));
   // g2 only
-  check('standDown also stops a pending start signal', sd.includes('signalRef.current.reset()') && /buildStartSignal\(START_ID, 0, 0\)/.test(sd));
+  check('standDown also stops a pending start signal', /signalRef\.current\.state !== 'idle'\) callOffSignalRef\.current\(\)/.test(sd) && /signalRef\.current\.reset\(\)[\s\S]*buildStartSignal\(GATE_ID_ALL, 0, 0\)/.test(body('callOffSignal')));
+  check('a new start drops the copies of an old cancel before it sends anything', (() => { const b = prov.slice(prov.indexOf('const startSignal = useCallback(')); return b.indexOf('endCountdown()') > 0 && b.indexOf('endCountdown()') < b.indexOf('sendThrice('); })());
+  check('the countdown ends with the link', /endCountdownRef\.current\(\);\s*signalRef\.current\.reset\(\);/.test(prov));
+  check('button 2 runs are saved once: by the Timer, with its athlete, and never with a second beep', /if \(run\.button === 2\) return;/.test(prov) && /run\.button !== 2 \|\| standaloneSavedRef\.current === run\) return/.test(tm) && /beep: false/.test(tm));
   check('a start waiting on the sensors dies with the link', /armTokenRef\.current \+= 1;\s*setArmPending\(false\);\s*const cut/.test(prov));
   check('ARM is refreshed for as long as a rep runs', /phase !== 'ready' && !sessionActive/.test(prov));
   check('a lost gate takes its battery and sensor flags with it', /setHw\(\(prev\) => Object\.fromEntries/.test(prov));

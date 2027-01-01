@@ -929,7 +929,9 @@ console.log('\n6. THE SCREEN FITS THE DEVICE IT IS ON');
   truthy('landscape puts the strips in the readout’s column',
     /<View style=\{styles\.mainCol\}>\s*\{strips\}\s*<View style=\{styles\.stage\}>\{stage\}<\/View>\s*\{controls\}\s*<\/View>\s*<LineupList style=\{styles\.sideCol\} \/>/.test(frame));
   truthy('and a phone gets the column it always had',
-    /if \(!wide\) \{[\s\S]{0,200}\{strips\}\s*<View style=\{styles\.stage\}>\{stage\}<\/View>\s*\{controls\}/.test(frame));
+    /if \(!wide\) \{[\s\S]{0,200}\{strips\}[\s\S]{0,140}<ScrollView style=\{styles\.stageScroll\}[^>]*>\s*\{stage\}\s*<\/ScrollView>\s*\{controls\}/.test(frame));
+  truthy('what does not fit scrolls, and what does is centred',
+    /stageFill: \{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' \}/.test(frame));
   const tab = code(join(SRC, 'screens', 'DrillsTab.tsx'));
   truthy('the Modes tab caps its column upright', /wide && !landscape && styles\.rootWide/.test(tab));
   truthy('and uses the wider cap in landscape', /wide && landscape && styles\.rootLand/.test(tab));
@@ -998,11 +1000,22 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('the buzzer controls exist only when a gate has a buzzer',
     /\{hasBuzzer \? \(\s*<View style=\{roleGates\.length \? styles\.gatesGap : undefined\}>/.test(settingsC));
   truthy('hasBuzzer is read from caps2', /const hasBuzzer = v2\.connected && hwList\.some\(\(h\) => \(h\.caps2 & CAP2_BUZZER\) !== 0\)/.test(settingsC));
-  truthy('the start-signal switch only when a gate can do it', /\{hasStartSignal \? \(/.test(settingsC));
+  check('no start switch in Settings: the choice is on the Timer', /Start signal|StartSignal/.test(settingsC), false);
 
   const timerC = code(join(SRC, 'screens', 'TimerScreen.tsx'));
-  truthy('the Timer only offers a start signal when the start gate reports it',
-    /const signalMode = startSignal && \(\(v2\.hw\[1\]\?\.caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0;/.test(timerC));
+  truthy('the Timer uses the GO beep only when the start gate reports it',
+    /const signalMode = goStart && canBeep\(1\);/.test(timerC) && /caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0/.test(timerC));
+  {
+    const sc = code(join(SRC, 'components', 'StartChoice.tsx'));
+    truthy('the Timer shows the choice', /<StartChoice\s/.test(timerC));
+    truthy('both ways to start are buttons', /label="First gate"[^>]*onPress=\{\(\) => setGoStart\(false\)\}/.test(sc) && /label="GO beep"[^>]*onPress=\{\(\) => setGoStart\(true\)\}/.test(sc));
+    truthy('GO beep is dimmed, with the reason on screen', /label="GO beep"[^>]*disabled=\{locked \|\| !!reason\}/.test(sc) && /\{reason \? <Text/.test(sc));
+    truthy('the waits open from it', /onPress=\{\(\) => setOpen\(true\)\}[\s\S]{0,700}Change</.test(sc) && /<SheetHost visible=\{open\}[\s\S]{0,160}<WaitSheet/.test(sc));
+    truthy('the sheet has all three waits, the distance and the defaults', /WAITS\.map\(\(\{ key, label \}\)/.test(sc) && /setSoundDistanceM\(soundDistanceM [+-] 0\.5\)/.test(sc) && /setStartDelays\(DEFAULT_DELAYS\)/.test(sc));
+    truthy('its buttons are 48pt', /step: \{ minWidth: 48, minHeight: 48/.test(sc) && /seg: \{ minHeight: 48/.test(sc));
+    truthy('Cancel shows from the tap to the finish', /const armed = [^;]*sigWaiting \|\| sigPending;/.test(timerC) && /!armed && !isRunning[\s\S]{0,900}label="Cancel" onPress=\{doCancel\}/.test(timerC) && /sigPending\) v2\.cancelSignal\(\)/.test(timerC));
+    truthy('a start gate that stays silent is reported', /did not beep/.test(timerC) && /v2\.signalFailedAt/.test(timerC));
+  }
 
   // ARM: from the moment a rep is STARTED until it ends, for every engine. An open
   // timing screen with nothing started is not armed. A pre-g2 app never sends it,
@@ -1022,7 +1035,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   for (const [name, gated] of [['arm', 'armGated'], ['armDrill', 'armDrillGated'], ['armRepeat', 'armRepeatGated']]) {
     truthy(`${name} waits for the sensors`, new RegExp(`${name}: ${gated},`).test(prov));
   }
-  truthy('so does the start signal', /afterSensorsReady\(\(\) => startSignalNow\(/.test(prov));
+  truthy('so does the GO beep start', /const startSignal = useCallback\([\s\S]{0,300}afterSensorsReady\(\(\) => \{/.test(prov));
   truthy('but a rest rep starts at once: its start is the tap itself', /armRestRep: armRestRepNow,/.test(prov) &&
     !/afterSensorsReady\(\(\) => armRestRep/.test(prov));
   // Start-signal runs are ordinary Timer runs with a buzzer-start tag.
@@ -1030,7 +1043,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('a start-signal run is saved as mode 1, through the same save as any other',
     /mode: 1,/.test(timerSave) && (timerSave.match(/saveRun\(\{/g) || []).length === 1);
   truthy('marked buzzer start', /startSource: 'buzzer'/.test(timerSave));
-  truthy('and History shows the tag', /styles\.handTag\}>buzzer start</.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
+  truthy('and History shows the tag', /startSrc === 'buzzer' \? 'GO beep' : startSrc === 'button' \? 'button 2'/.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
 
   // Firmware invariants, read from gate-g2.ino.
   const fwPath = join(ROOT, 'firmware', 'gate-g2', 'gate-g2.ino');

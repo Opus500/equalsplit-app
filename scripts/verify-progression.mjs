@@ -431,6 +431,14 @@ console.log('\n15. video SHARES a series with gate; hand does not');
   check('and the hand series is labelled', seriesTitle(handSeries), '30m · hand start');
   check('the timed one is not', seriesTitle(timedSeries), '30m');
 
+  // A GO start has the athlete's reaction in it: its own line, its own best.
+  const go = buildProgression([
+    { id: 'a', drillId: 'd', drillName: '30m', elapsedMs: 4300, createdAt: 1, timeSource: 'gate' },
+    { id: 'b', drillId: 'd', drillName: '30m', elapsedMs: 4900, createdAt: 2, timeSource: 'go' },
+    { id: 'c', drillId: 'd', drillName: '30m', elapsedMs: 4800, createdAt: 3, timeSource: 'go' },
+  ]);
+  check('GO starts are kept apart, each with its own best', go.series.map((x) => [seriesTitle(x), x.bestMs]).sort(), [['30m · GO start', 4800], ['30m', 4300]]);
+
   // The grouping rule itself, pinned directly rather than only through its effects.
   check('video groups with gate', sourceGroup('video'), 'timed');
   check('gate groups with gate', sourceGroup('gate'), 'timed');

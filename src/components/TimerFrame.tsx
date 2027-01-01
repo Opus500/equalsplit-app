@@ -14,7 +14,7 @@
 // ScrollView and keeps its own arrangement, but it reads the same column widths
 // and the same readoutSize, so the number is one size on both tabs.
 //
-//   phone            column: strips, stage (flex: 1), controls
+//   phone            column: strips, stage (the height left, scrolling if short), controls
 //   wide, upright    a capped column: strips, stage (as tall as its number),
 //                    the LINEUP scrolling in the rest of the height, controls
 //   wide, landscape  two columns under the wider cap: strips, stage and
@@ -24,7 +24,7 @@
 //                    its clear button at the other is not a row, it is a gap.
 
 import type { ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { LineupList } from './LineupList';
 import {
@@ -59,7 +59,10 @@ export function TimerFrame({
     return (
       <View style={[styles.container, pad]}>
         {strips}
-        <View style={styles.stage}>{stage}</View>
+        {/* Scrolls only when a small phone cannot hold it, so nothing is ever drawn over. */}
+        <ScrollView style={styles.stageScroll} contentContainerStyle={styles.stageFill} alwaysBounceVertical={false}>
+          {stage}
+        </ScrollView>
         {controls}
         {children}
       </View>
@@ -98,6 +101,8 @@ const styles = StyleSheet.create({
   containerWide: { width: '100%', maxWidth: COLUMN_MAX_WIDTH, alignSelf: 'center' },
   containerLand: { width: '100%', maxWidth: LANDSCAPE_MAX_WIDTH, alignSelf: 'center' },
   stage: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  stageScroll: { flex: 1 },
+  stageFill: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
   // Upright on a wide screen the stage is as tall as its readout and no taller;
   // the lineup takes the height.
   stageNatural: { flex: 0, paddingVertical: 16 },

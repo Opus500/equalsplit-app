@@ -103,7 +103,7 @@ console.log('4. the sound settings');
   const B = await import('../src/ble/beepSettings.ts');
   const V = await import('../src/ble/v2.ts');
   const fw = readFileSync(new URL('../firmware/gate-g2/gate-g2.ino', import.meta.url), 'utf8');
-  const table = fw.slice(fw.indexOf('EV_DEFAULT[EV_COUNT] = {'), fw.indexOf('const uint16_t EV_DUTY'));
+  const table = fw.slice(fw.indexOf('EV_DEFAULT[EV_COUNT] = {'), fw.indexOf('const Sound GO_BEFORE_B14'));
   check('the app and the gate agree on every default, in the same order',
     [...table.matchAll(/\{(\d+), (\d+), (\d)\}/g)].map((m) => [+m[1], +m[2], +m[3]]), B.BEEP_EVENTS.map((e) => [e.def.hz, e.def.ms, e.def.count]));
   const lim = (n) => +fw.match(new RegExp(`${n} = (\\d+)`))[1];
@@ -127,12 +127,16 @@ console.log('4. the sound settings');
   const ui = read('components/BeepSettings.tsx');
   check('with beeps, length, pitch, default and reset',
     ['label="Beeps"', 'label="Length"', 'label="Pitch"', 'label="Use default"', 'label="Reset all beeps"'].map((x) => ui.includes(x)), Array(5).fill(true));
-  check('every sound is a row with its own play button', /BEEP_EVENTS\.map\(/.test(ui) && /onPress=\{\(\) => v2\.testBeep\(e, shown\)\}/.test(ui) && /onPress=\{\(\) => toggle\(e\)\}/.test(ui), true);
+  check('every sound is a row with its own play button', /\{rows\.map\(/.test(ui) && /const rows = BEEP_ORDER\.filter\(/.test(ui) && /onPress=\{\(\) => v2\.testBeep\(e, shown\)\}/.test(ui) && /onPress=\{\(\) => toggle\(e\)\}/.test(ui), true);
   check('no exact numbers', /Fine tune|StepSlider|Exact/.test(ui), false);
   const snap = (steps, l) => { let wrong = 0; for (const st of steps) if (B.stepOf(steps, st.value) !== st || st.value % l.step || st.value < l.min || st.value > l.max) wrong++; return wrong; };
   check('each word sets a value that reads back as that word', [snap(B.LENGTH_STEPS, B.BEEP_LIMITS.ms), snap(B.PITCH_STEPS, B.BEEP_LIMITS.hz)], [0, 0]);
   check('the defaults in words', B.BEEP_EVENTS.map((e) => B.describeSound(e.def)),
-    ['1 short beep', '1 short beep', '1 long beep', '2 short beeps', '1 long beep', '3 medium beeps', '1 short beep', '1 long beep']);
+    ['1 short beep', '1 short beep', '1 long beep', '2 short beeps', '1 long beep', '3 medium beeps', '1 short beep', '1 very long beep', '1 short beep']);
+  check('the list holds every sound once, in the order they are heard', [[...B.BEEP_ORDER].sort((a, b) => a - b), B.BEEP_ORDER.slice(-3).map((e) => B.BEEP_EVENTS[e].label.split(': ')[1])],
+    [B.BEEP_EVENTS.map((_, i) => i), ['“on your marks”', '“set”', 'GO']]);
+  // An older gate never reports the ninth, and would be asked for it for ever.
+  check('a gate is only asked about the sounds it has', [undefined, 4, 5].map(B.beepCountOf), [8, 8, 9]);
   check('an unusual pitch is mentioned', B.describeSound({ hz: 3500, ms: 80, count: 2 }), '2 short beeps, high');
 }
 console.log(failures ? `\nRESULT: ${failures} FAILURE(S)` : '\nRESULT: OK');

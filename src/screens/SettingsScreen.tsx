@@ -22,7 +22,7 @@ import {
 import Constants from 'expo-constants';
 
 import { useSettings } from '../settings/SettingsProvider';
-import { CAP2_BUZZER, CAP2_RANGE_PREVIEW, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
+import { CAP2_BUZZER, CAP2_RANGE_PREVIEW, GI_BUZZER_ON } from '../ble/v2constants';
 import { DistanceSlider } from '../components/DistanceSlider';
 import { BeepSettings } from '../components/BeepSettings';
 import { useV2 } from '../ble/V2Provider';
@@ -59,10 +59,6 @@ export default function SettingsScreen({
   const {
     devMode,
     setDevMode,
-    startSignal,
-    setStartSignal,
-    soundDistanceM,
-    setSoundDistanceM,
   } = useSettings();
   // GATES SECTION ONLY FOR GATES THAT HAVE A BUZZER. Everything here is a v3-board
   // feature; on v2 boards or older firmware the section does not exist — no greyed
@@ -70,7 +66,6 @@ export default function SettingsScreen({
   const v2 = useV2();
   const hwList = Object.values(v2.hw);
   const hasBuzzer = v2.connected && hwList.some((h) => (h.caps2 & CAP2_BUZZER) !== 0);
-  const hasStartSignal = v2.connected && hwList.some((h) => (h.caps2 & CAP2_START_SIGNAL) !== 0);
   const beepsOn = hwList.some((h) => (h.caps2 & CAP2_BUZZER) !== 0 && (h.flags & GI_BUZZER_ON) !== 0);
   const { insets, wide } = useLayout();
   // DETECTION DISTANCE, per gate. Every gate has the setting (a3 included), so
@@ -182,54 +177,8 @@ export default function SettingsScreen({
               />
             </View>
             <Text style={styles.note}>
-              The start signal still beeps when this is off.
+              The GO beep start still beeps when this is off.
             </Text>
-            {hasStartSignal ? (
-              <>
-                <View style={[styles.devRow, { marginTop: 14 }]}>
-                  <Text style={styles.devLabel}>Start signal</Text>
-                  <Switch
-                    value={startSignal}
-                    onValueChange={setStartSignal}
-                    trackColor={{ false: '#243042', true: '#1d4ed8' }}
-                    thumbColor="#e2e8f0"
-                  />
-                </View>
-                <Text style={styles.note}>
-                  Start runs on the Timer with two beeps from the start gate: &ldquo;set&rdquo;, a
-                  random wait, then &ldquo;go&rdquo;. The time runs from &ldquo;go&rdquo;, so it
-                  includes the athlete&apos;s reaction.
-                </Text>
-                {startSignal ? (
-                  <View style={[styles.devRow, { marginTop: 10 }]}>
-                    <Text style={styles.devLabel}>Athlete to start gate</Text>
-                    <View style={styles.distRow}>
-                      <Pressable
-                        onPress={() => setSoundDistanceM(soundDistanceM - 0.5)}
-                        style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
-                        accessibilityLabel="Closer"
-                      >
-                        <Text style={styles.distBtnText}>−</Text>
-                      </Pressable>
-                      <Text style={styles.distVal}>{soundDistanceM.toFixed(1)} m</Text>
-                      <Pressable
-                        onPress={() => setSoundDistanceM(soundDistanceM + 0.5)}
-                        style={({ pressed }) => [styles.distBtn, pressed && styles.dim]}
-                        accessibilityLabel="Further"
-                      >
-                        <Text style={styles.distBtnText}>＋</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : null}
-                {startSignal ? (
-                  <Text style={styles.note}>
-                    The beep takes {(soundDistanceM * SOUND_MS_PER_M).toFixed(1)} ms to reach the athlete.
-                    That is taken off the time.
-                  </Text>
-                ) : null}
-              </>
-            ) : null}
             </View>
           ) : null}
         </Section>
@@ -362,11 +311,6 @@ const styles = StyleSheet.create({
   foldHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, margin: -16, padding: 16 },
   foldTitle: { color: INK_BRIGHT, fontSize: 17, fontWeight: '700' },
   foldArrow: { color: INTERACTIVE, fontSize: 14, fontWeight: '700' },
-  distRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  // 48pt: pressed standing at the track, like every other stepper.
-  distBtn: { minWidth: 48, minHeight: 48, borderRadius: 10, backgroundColor: '#243042', alignItems: 'center', justifyContent: 'center' },
-  distBtnText: { color: INTERACTIVE, fontSize: 18, fontWeight: '800' },
-  distVal: { color: INK_BRIGHT, fontSize: 15, fontWeight: '700', minWidth: 54, textAlign: 'center', fontVariant: ['tabular-nums'] },
   devRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   devLabel: { color: INK_BRIGHT, fontSize: 15, flex: 1 },
   label: { color: INK_BRIGHT, fontSize: 15, fontWeight: '600', marginBottom: 2 },

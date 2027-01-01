@@ -346,7 +346,7 @@ export default function HistoryScreen({
             const startSrc = runStartSource(item.raw_json);
             const handStarted = startSrc === 'tap';
             // g2 start signal: timed from the gate's go beep, so it includes reaction.
-            const buzzerStart = startSrc === 'buzzer';
+            const goStart = startSrc === 'buzzer' ? 'GO beep' : startSrc === 'button' ? 'button 2' : null;
             const open = expanded === item.id;
             return (
               <View>
@@ -398,7 +398,7 @@ export default function HistoryScreen({
                   <Text style={styles.flagTag}>{runFlag(item.status, item.raw_json)}</Text>
                 ) : null}
                 {handStarted ? <Text style={styles.handTag}>hand-started</Text> : null}
-                {buzzerStart ? <Text style={styles.handTag}>buzzer start</Text> : null}
+                {goStart ? <Text style={styles.handTag}>{goStart}</Text> : null}
                 {/* FLAGGED, not re-grouped. A session is a record of an afternoon,
                     and moving a run out of the one it was recorded in is a bigger
                     claim than fixing where a point sits on a chart — so the run

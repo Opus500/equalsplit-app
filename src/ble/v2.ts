@@ -18,7 +18,11 @@ import {
   CAP_HAS_BUTTONS,
   CAP_BUZZER_WIRED,
   CAP_TIME_SYNCED,
+  BUZZER_FLAG_MARKS,
+  BUZZER_FLAG_SET,
   BUZZER_FLAG_START_SIGNAL,
+  GATE_RUN_B1_ARMED,
+  GATE_RUN_B2_GO,
   GI_LOW_BATT,
   GI2_BLOCKED,
   GI2_TIMING,
@@ -95,6 +99,7 @@ export type V2Frame =
   | { kind: 'beam'; edge: 'break' | 'clear'; gateId: number; micros: number; flags: number }
   | { kind: 'buzzer'; gateId: number; micros: number; flags: number }
   | { kind: 'button'; gateId: number; micros: number; flags: number }
+  | { kind: 'gateRun'; gateId: number; micros: number; says: GateRunSays }
   | { kind: 'heartbeat'; mac: string; setNumber: number | null }
   | { kind: 'pingReply'; appMicros: number; gateMicros: number }
   | {
@@ -154,6 +159,14 @@ export function parseV2Frame(b: Uint8Array): V2Frame | null {
     case V2Evt.ButtonPress:
       if (b.length < 7) return null;
       return { kind: 'button', gateId: b[1], micros: u32(b, 2), flags: b[6] };
+    case V2Evt.GateRun:
+      if (b.length < 7) return null;
+      return {
+        kind: 'gateRun',
+        gateId: b[1],
+        micros: u32(b, 2),
+        says: b[6] === GATE_RUN_B1_ARMED ? 'armed' : b[6] === GATE_RUN_B2_GO ? 'go' : 'stopped',
+      };
     case V2Link.Heartbeat:
       if (b.length < 7) return null;
       // g1-a2+ heartbeats carry the sender's set in [7] (§10); 7-byte = f2/pre-sets.
@@ -312,6 +325,25 @@ export function buildStartSignal(target: number, minMs: number, maxMs: number): 
   return new Uint8Array([V2Cmd.StartSignal, target & 0xff, a & 0xff, a >>> 8, b & 0xff, b >>> 8]);
 }
 
+/** START_SIGNAL for fw_ver 5: "on your marks" after marksMs, "set" setMs after that, then go.
+ *  seq names this start: it goes out in copies, and the gate takes only the first. */
+export function buildFullStart(
+  target: number,
+  p: { marksMs: number; setMs: number; goMinMs: number; goMaxMs: number },
+  seq: number,
+): Uint8Array {
+  const u = (v: number) => [v & 0xff, (v >>> 8) & 0xff];
+  return new Uint8Array([
+    V2Cmd.StartSignal, target & 0xff, ...u(p.goMinMs), ...u(p.goMaxMs), ...u(p.marksMs), ...u(p.setMs), seq & 0xff,
+  ]);
+}
+
+/** A command carried inside SET_PARAM 0x00FF (fw_ver 5). A gate-g1 gate holding the phone
+ *  drops commands it does not know, but passes every SET_PARAM on whole. */
+export function buildCarried(command: Uint8Array): Uint8Array {
+  return new Uint8Array([V2Cmd.SetParam, command[1], 0, 0xff, 0, ...command]);
+}
+
 /** PREVIEW (0x3B, g2) — live distance preview on target gate(s). */
 export function buildPreview(target: number, on: boolean): Uint8Array {
   return new Uint8Array([V2Cmd.Preview, target & 0xff, on ? 1 : 0]);
@@ -467,7 +499,18 @@ export class V2RunEngine {
 // Runs started with a gate's own button (APP-OWNED)
 // ---------------------------------------------------------------------------
 
+/** GATE_RUN: button 1 has armed the gate, button 2 was released (its GO), or it stopped. */
+export type GateRunSays = 'armed' | 'go' | 'stopped';
+
 export type StandaloneRun = {
+  /** 2 = started by releasing button 2, and timed from there. */
+  button: 1 | 2;
+  /** button 2's GO, exactly as the gate has it; null for button 1 */
+  goUs: number | null;
+  /** GO to the first gate; null for button 1 */
+  split1Ms: number | null;
+  /** GO to the finish for button 2, the same as splitMs for button 1 */
+  totalMs: number;
   startGateId: number;
   finishGateId: number;
   startUs: number;
@@ -501,8 +544,9 @@ const IDLE_REPORT_MS = 1000;
  * through both gates. So this follows what the gate does with each press. Where it cannot
  * know (a cancel looks like a second try), it leans towards saving.
  *
- * Button 1 and button 2 look the same on this firmware, so a button 2 run is saved as its
- * gate-to-gate part.
+ * From fw_ver 5 the gate says what it is doing (GATE_RUN), so there is nothing to work out:
+ * see gateRun(). Before that, button 1 and button 2 look the same, so a button 2 run is saved
+ * as its gate-to-gate part.
  */
 export class StandaloneObserver {
   state: StandaloneState = 'idle';
@@ -516,6 +560,10 @@ export class StandaloneObserver {
   private startGateId = 0;
   private startUs = 0;
   private startAtMs = 0;
+  /** the gate said so itself: no guessing from here on */
+  exact = false;
+  private fromUs = 0;
+  private goUs: number | null = null;
   onRun: ((run: StandaloneRun) => void) | null = null;
 
   setSynced(gateId: number, synced: boolean): void {
@@ -533,6 +581,23 @@ export class StandaloneObserver {
     }
     this.owner = gateId;
     this.state = 'armed';
+    this.exact = false;
+    this.goUs = null;
+  }
+
+  /** GATE_RUN from a gate with fw_ver 5. */
+  gateRun(gateId: number, says: GateRunSays, micros: number, atMs: number): void {
+    if (says === 'stopped') {
+      if (gateId === this.owner) this.reset();
+      return;
+    }
+    this.owner = gateId;
+    this.state = 'armed';
+    this.exact = true;
+    this.actedAt = atMs;
+    this.idleSince = null;
+    this.fromUs = micros;
+    this.goUs = says === 'go' ? micros : null;
   }
 
   /** GATE_INFO from a g2 gate: is it timing a run of its own? Ends one it gave up on. */
@@ -561,7 +626,10 @@ export class StandaloneObserver {
   onBeam(edge: 'break' | 'clear', gateId: number, micros: number, atMs: number): StandaloneRun | null {
     if (edge !== 'break') return null;
     if (this.state === 'armed') {
-      if (atMs - this.actedAt > ARMED_MAX_MS) {
+      // A crossing from before the gate was ready, or before the GO.
+      if (this.exact && sdiff32(micros, this.fromUs) < 0) return null;
+      const limit = this.goUs !== null ? GATE_RUN_MAX_MS : this.exact ? Infinity : ARMED_MAX_MS;
+      if (atMs - this.actedAt > limit) {
         this.reset();
         return null;
       }
@@ -575,8 +643,12 @@ export class StandaloneObserver {
     const splitMs = Math.round(sdiff32(micros, this.startUs) / 1000);
     this.reset();
     if (splitMs > GATE_RUN_MAX_MS) return null; // the gate timed out first
-    this.showing.add(this.owner);
+    if (!this.exact) this.showing.add(this.owner);
     const run: StandaloneRun = {
+      button: this.goUs === null ? 1 : 2,
+      goUs: this.goUs,
+      split1Ms: this.goUs === null ? null : Math.round(sdiff32(this.startUs, this.goUs) / 1000),
+      totalMs: this.goUs === null ? splitMs : Math.round(sdiff32(micros, this.goUs) / 1000),
       startGateId: this.startGateId,
       finishGateId: gateId,
       startUs: this.startUs,
@@ -608,6 +680,11 @@ export type SignalRun = {
   split1Ms: number | null;
   /** start gate -> finish gate, ms; null if no gate-1 break */
   split2Ms: number | null;
+  /** a gate was crossed between "set" and go */
+  falseStart: boolean;
+  /** how long before go gate 1 was crossed, ms, when that crossing is the only one there is;
+   *  then gate1Us is that crossing and totalMs is gate 1 to gate 2. Otherwise null. */
+  earlyMs: number | null;
   /** go -> finish, compensated, ms */
   totalMs: number;
   synced: boolean;
@@ -615,14 +692,18 @@ export type SignalRun = {
 };
 
 export type SignalState = 'idle' | 'waiting' | 'running';
+/** While waiting: what has been heard so far. */
+export type SignalCue = 'none' | 'marks' | 'set';
 
 /**
- * The clock starts at the GO TONE, not at a beam. The start gate stamps
- * BUZZER_FIRED (flags bit0) in the shared clock at the instant the go tone
- * begins; the athlete hears it `distance / 343 m/s` later, so that much is added
- * to the go instant before anything is subtracted from it. A start-gate break
- * gives the first split; the finish-gate break ends the run. A start-gate break
- * BEFORE the go is ignored here — false-start handling is the screen's call.
+ * The clock starts at the GO TONE, not at a beam. The start gate stamps each beep in the shared
+ * clock as it begins (BUZZER_FIRED); the athlete hears go `distance / 343 m/s` later, so that
+ * much is added to the go instant before anything is subtracted from it.
+ *
+ * A FALSE START DOES NOT STOP THE RUN. Every crossing is kept from the moment the start is
+ * asked for, and sorted by the gates' clock once go is known: before "set" it means nothing,
+ * between "set" and go it is a false start, after go it is the run. Sorting by arrival would
+ * be wrong, because a crossing and the go can reach the phone in either order.
  */
 export class StartSignalEngine {
   state: SignalState = 'idle';
@@ -631,30 +712,40 @@ export class StartSignalEngine {
   soundCompMs = 0;
   private synced = new Map<number, boolean>();
   private goUs = 0;
-  private gate1Us: number | null = null;
+  cue: SignalCue = 'none';
+  private setUs: number | null = null;
+  private goMinMs = 0;
+  private breaks: { gateId: number; us: number }[] = [];
 
   constructor(startGateId = 1, finishGateId = 2) {
     this.startGateId = startGateId;
     this.finishGateId = finishGateId;
   }
 
-  arm(soundCompMs: number): void {
+  /** goMinMs: the shortest wait from "set" to go, should the report of "set" be lost. */
+  arm(soundCompMs: number, goMinMs = 0): void {
+    this.reset();
     this.soundCompMs = Math.max(0, soundCompMs);
+    this.goMinMs = goMinMs;
     this.state = 'waiting';
-    this.gate1Us = null;
+  }
+
+  /** Older firmware plays "set" as soon as it is asked and does not report it. */
+  setAsked(): void {
+    this.cue = 'set';
+    this.breaks = [];
+    this.goMinMs = 1e9; // every crossing from here to go is after "set"
   }
 
   reset(): void {
     this.state = 'idle';
-    this.gate1Us = null;
+    this.cue = 'none';
+    this.setUs = null;
+    this.breaks = [];
   }
 
   setSynced(gateId: number, synced: boolean): void {
     this.synced.set(gateId, synced);
-  }
-
-  get goMicros(): number {
-    return this.goUs;
   }
 
   /** Feed every parsed frame. Returns a completed run when this frame finished one. */
@@ -664,35 +755,51 @@ export class StartSignalEngine {
       return null;
     }
     if (frame.kind === 'buzzer') {
-      if (this.state === 'waiting' && (frame.flags & BUZZER_FLAG_START_SIGNAL) !== 0) {
+      if (this.state !== 'waiting' || frame.gateId !== this.startGateId) return null;
+      if (frame.flags & BUZZER_FLAG_START_SIGNAL) {
         this.goUs = frame.micros;
         this.state = 'running';
+        return this.finish();
+      }
+      if (frame.flags & BUZZER_FLAG_MARKS && this.cue === 'none') this.cue = 'marks';
+      if (frame.flags & BUZZER_FLAG_SET) {
+        this.cue = 'set';
+        this.setUs = frame.micros;
       }
       return null;
     }
-    if (frame.kind !== 'beam' || frame.edge !== 'break' || this.state !== 'running') return null;
-    if (frame.gateId === this.startGateId) {
-      if (this.gate1Us === null) this.gate1Us = frame.micros;
-      return null;
-    }
-    if (frame.gateId !== this.finishGateId) return null;
-    const compUs = Math.round(this.soundCompMs * 1000);
-    const heardUs = (this.goUs + compUs) >>> 0;
-    const totalMs = Math.max(0, Math.round(sdiff32(frame.micros, heardUs) / 1000));
-    const g1 = this.gate1Us;
+    if (frame.kind !== 'beam' || frame.edge !== 'break' || this.state === 'idle') return null;
+    this.breaks.push({ gateId: frame.gateId, us: frame.micros });
+    return this.state === 'running' ? this.finish() : null;
+  }
+
+  /** The run, if the finish gate has been crossed since go. */
+  private finish(): SignalRun | null {
+    const sinceGo = (us: number) => sdiff32(us, this.goUs) / 1000;
+    const inOrder = [...this.breaks].sort((a, b) => sinceGo(a.us) - sinceGo(b.us));
+    const end = inOrder.find((b) => b.gateId === this.finishGateId && sinceGo(b.us) >= 0);
+    if (!end) return null;
+    const setAt = this.setUs !== null ? sinceGo(this.setUs) : -this.goMinMs;
+    const early = inOrder.filter((b) => sinceGo(b.us) >= setAt && sinceGo(b.us) < 0);
+    const g1 = inOrder.find((b) => b.gateId === this.startGateId && sinceGo(b.us) >= 0 && sinceGo(b.us) <= sinceGo(end.us));
+    const left = g1 ? undefined : early.filter((b) => b.gateId === this.startGateId).pop();
+    const ms = (from: number, to: number) => Math.max(0, Math.round(sdiff32(to, from) / 1000));
+    const heardUs = (this.goUs + Math.round(this.soundCompMs * 1000)) >>> 0;
+    const first = g1 ?? left;
     const run: SignalRun = {
       goUs: this.goUs,
-      gate1Us: g1,
-      finishUs: frame.micros,
+      gate1Us: first ? first.us : null,
+      finishUs: end.us,
       soundCompMs: this.soundCompMs,
-      split1Ms: g1 === null ? null : Math.max(0, Math.round(sdiff32(g1, heardUs) / 1000)),
-      split2Ms: g1 === null ? null : Math.max(0, Math.round(sdiff32(frame.micros, g1) / 1000)),
-      totalMs,
+      split1Ms: g1 ? ms(heardUs, g1.us) : null,
+      split2Ms: first ? ms(first.us, end.us) : null,
+      falseStart: early.length > 0,
+      earlyMs: left ? ms(left.us, this.goUs) : null,
+      totalMs: left ? ms(left.us, end.us) : ms(heardUs, end.us),
       synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(this.finishGateId) ?? false),
       finishGateId: this.finishGateId,
     };
-    this.state = 'idle';
-    this.gate1Us = null;
+    this.reset();
     return run;
   }
 }

@@ -11,9 +11,12 @@
 //
 // So this is the Timer, unconditionally, and the v1 screen is deleted rather than
 // left as a fallback — a fallback that cannot work is a way to gate the working
-// screen wrongly, and that is exactly what happened. Reaction mode (Mode 2, the
-// phone-beep start) is shelved until the buzzer is wired at the PCB respin;
-// docs/LATENCY.md is the design record for that era.
+// screen wrongly, and that is exactly what happened.
+//
+// TWO WAYS TO START (StartChoice). First gate: the clock starts at a crossing. GO beep: the
+// start gate plays "on your marks", "set" and GO, and the clock starts at GO in the gates' own
+// clock. A run started by letting go of the gate's button 2 is timed the same way, and is saved
+// here too, for the athlete and drill on this screen.
 //
 // Drives off the shared V2Provider session (auto discover/assign/sync/offset),
 // arms the app-side engine, runs a live timer from the display offset, and saves
@@ -25,17 +28,18 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
-import { judgeSplit, type SignalRun, type V2Run } from '../ble/v2';
-import { CAP2_START_SIGNAL, SOUND_MS_PER_M } from '../ble/v2constants';
+import { judgeSplit, type SignalRun, type StandaloneRun, type V2Run } from '../ble/v2';
+import { CAP2_START_SIGNAL, FW_MODE2, SOUND_MS_PER_M } from '../ble/v2constants';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
+import { StartChoice } from '../components/StartChoice';
 import { SetControl, type SetControlHandle } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
 import { RunActions } from '../components/RunActions';
 import { TodayRuns } from '../components/TodayRuns';
 import { useRoster } from '../roster/RosterProvider';
-import { CHECK_TIME } from '../runs/flags';
+import { CHECK_TIME, FALSE_START } from '../runs/flags';
 import { usePendingRun } from '../runs/PendingRunProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { runShareLine } from '../share';
@@ -57,6 +61,8 @@ type Shown = {
   /** runFlag's words when the run is saved but does not count */
   flag: string | null;
   splits: { label: string; ms: number }[];
+  /** under the number, when it is not simply start to finish */
+  unit?: string;
 };
 
 const fmt = (ms: number, dec: number) => (Math.max(0, ms) / 1000).toFixed(dec);
@@ -81,16 +87,27 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
    *  was not written must not be silent because the trace is. The same split,
    *  and the same words, as Modes. */
   const [note, setNote] = useState<string | null>(null);
-  const { devMode, startSignal, soundDistanceM } = useSettings();
-  // START-SIGNAL MODE: only when the setting is on AND the start gate says it can
-  // (rev 3 board on g2 firmware). Otherwise this screen is exactly the plain Timer.
-  const signalMode = startSignal && ((v2.hw[1]?.caps2 ?? 0) & CAP2_START_SIGNAL) !== 0;
+  const { devMode, goStart, startDelays, soundDistanceM } = useSettings();
+  // GO BEEP: only when chosen AND the start gate says it can (v3 board on g2 firmware).
+  // Otherwise this screen is exactly the plain Timer.
+  const canBeep = (id: number) => ((v2.hw[id]?.caps2 ?? 0) & CAP2_START_SIGNAL) !== 0;
+  const signalMode = goStart && canBeep(1);
+  // Not before the gates are set up: until then a missing buzzer only means "not heard yet".
+  const noBeepReason =
+    !v2.ready || canBeep(1)
+      ? null
+      : canBeep(2)
+        ? 'GO beep needs the buzzer on the start gate. Here it is on the finish gate.'
+        : 'GO beep needs a start gate with a buzzer.';
+  const standaloneSavedRef = useRef<StandaloneRun | null>(null);
   const signalSavedRef = useRef<SignalRun | null>(null);
   const layout = useLayout();
   const { wide } = layout;
   // FITTED to the column it sits in, the same size Modes uses; phones keep the
   // fixed 76.
   const readout = wide ? { fontSize: readoutSize(mainColumnWidth(layout)) } : null;
+  // A small phone has no room for the strips and a whole result at full size.
+  const short = !wide && layout.height - layout.insets.top - layout.insets.bottom < 740;
   const [drill, setDrill] = useState<Drill | null>(null);
   const [tagOpen, setTagOpen] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
@@ -160,7 +177,10 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
       totalMs: number;
       flag: string | null;
       splits: Shown['splits'];
+      unit?: string;
       raw: object;
+      /** false for a run the gate timed itself: it beeps for that on its own */
+      beep?: boolean;
       finishGateId: number;
       finishUs: number;
     }) => {
@@ -173,6 +193,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         runId: null,
         flag: r.flag,
         splits: r.splits,
+        unit: r.unit,
       };
       setShown(mine);
       saveRun({
@@ -189,7 +210,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         .then((runId) => {
           // Only if it is still the one on screen: the next run may have started.
           setShown((s) => (s === mine ? { ...mine, runId } : s));
-          finishBeep(r.finishGateId, r.finishUs);
+          if (r.beep !== false) finishBeep(r.finishGateId, r.finishUs);
           // Advance as soon as the run is COMMITTED. Discarding it calls
           // revertAdvance(), which puts this athlete back up — the cursor is not
           // held back waiting for the window to close.
@@ -259,11 +280,12 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     return () => clearInterval(id);
   }, [v2.signalState]);
 
-  // Save a start-signal run as an ordinary Timer run (mode 1, the drill it is
-  // tagged with) marked "buzzer start" — startSource 'buzzer' in raw_json, which
-  // History and the athlete page read through runStartSource. The total is go ->
-  // finish gate with the sound-travel compensation taken off; the two splits and
-  // the compensation are kept in raw_json so it can all be re-derived.
+  // A GO beep run is an ordinary Timer run (mode 1, the drill it is tagged with) that says how it
+  // started. The total is GO to the finish gate, less the sound's travel time. Everything it was
+  // worked out from is kept in raw_json.
+  //
+  // FALSE START: saved and labelled, never stopped. If the only gate 1 crossing was before GO,
+  // there is no time from GO to gate 1, so the number shown is gate 1 to gate 2.
   useEffect(() => {
     const run = v2.lastSignalRun;
     if (!run || signalSavedRef.current === run) return;
@@ -276,15 +298,21 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     }
     commit({
       totalMs: run.totalMs,
-      flag: judged === 'check' ? CHECK_TIME : null,
-      splits: [
-        ...(run.split1Ms != null ? [{ label: 'Go → Gate 1', ms: run.split1Ms }] : []),
-        ...(run.split2Ms != null ? [{ label: 'Gate 1 → Gate 2', ms: run.split2Ms }] : []),
-      ],
+      flag: run.falseStart ? FALSE_START : judged === 'check' ? CHECK_TIME : null,
+      unit: run.earlyMs != null ? 'seconds, gate 1 to gate 2' : undefined,
+      splits:
+        run.earlyMs != null
+          ? [{ label: 'Crossed gate 1 before GO by', ms: run.earlyMs }]
+          : [
+              ...(run.split1Ms != null ? [{ label: 'GO → Gate 1', ms: run.split1Ms }] : []),
+              ...(run.split2Ms != null ? [{ label: 'Gate 1 → Gate 2', ms: run.split2Ms }] : []),
+            ],
       raw: {
         engine: 'start-signal',
         startSource: 'buzzer',
         timeSource: 'gate',
+        falseStart: run.falseStart,
+        earlyMs: run.earlyMs,
         split1Ms: run.split1Ms,
         split2Ms: run.split2Ms,
         goUs: run.goUs,
@@ -297,6 +325,45 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
       finishUs: run.finishUs,
     });
   }, [v2.lastSignalRun, commit, withhold]);
+
+  // A run started with the gate's button 2, and timed by the gate from the moment it was let go.
+  useEffect(() => {
+    const run = v2.lastStandaloneRun;
+    if (!run || run.button !== 2 || standaloneSavedRef.current === run) return;
+    standaloneSavedRef.current = run;
+    setDiscarded(false);
+    setNote(null);
+    const judged = run.synced && run.totalMs > 0 ? judgeSplit(run.splitMs) : 'no-sync';
+    if (judged === 'no-sync') {
+      withhold();
+      return;
+    }
+    commit({
+      totalMs: run.totalMs,
+      flag: judged === 'check' ? CHECK_TIME : null,
+      splits: [
+        { label: 'GO → First gate', ms: run.split1Ms ?? 0 },
+        { label: 'Between gates', ms: run.splitMs },
+      ],
+      raw: {
+        engine: 'v2',
+        source: 'standalone',
+        startSource: 'button',
+        timeSource: 'gate',
+        split1Ms: run.split1Ms,
+        split2Ms: run.splitMs,
+        goUs: run.goUs,
+        startUs: run.startUs,
+        finishUs: run.finishUs,
+        startGateId: run.startGateId,
+        finishGateId: run.finishGateId,
+        synced: run.synced,
+      },
+      finishGateId: run.finishGateId,
+      finishUs: run.finishUs,
+      beep: false,
+    });
+  }, [v2.lastStandaloneRun, commit, withhold]);
 
   // Keep awake while armed or running.
   useEffect(() => {
@@ -317,12 +384,32 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     setNote('Connection lost. Run not timed.');
   }, [v2.droppedRep]);
 
+  useEffect(() => {
+    if (v2.signalFailedAt == null) return;
+    setLiveMs(0);
+    setNote('The start gate did not beep, so the start was cancelled. Check it is on, then try again.');
+  }, [v2.signalFailedAt]);
+
+  // The countdown's seconds. Only the first wait has a number: counting down to GO would tell
+  // the athlete when it is coming.
+  const cue = v2.signalCue;
+  const countingTo = cue?.cue === 'none' ? cue.nextAt : null;
+  const [clock, setClock] = useState(nowMs);
+  useEffect(() => {
+    if (countingTo == null) return undefined;
+    setClock(nowMs());
+    const id = setInterval(() => setClock(nowMs()), 200);
+    return () => clearInterval(id);
+  }, [countingTo]);
+
   const help = gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates });
   const sigWaiting = v2.signalState === 'waiting';
   const sigRunning = v2.signalState === 'running';
-  const armed = v2.engineState === 'armed' || sigWaiting;
+  // Tapped, and the sensors are still coming up to speed. Cancel has to work from here on.
+  const sigPending = signalMode && v2.armPending;
+  const armed = v2.engineState === 'armed' || sigWaiting || sigPending;
   const isRunning = v2.engineState === 'running' || sigRunning;
-  const idleNow = v2.engineState === 'idle' && v2.signalState === 'idle';
+  const idleNow = v2.engineState === 'idle' && v2.signalState === 'idle' && !sigPending;
   const result = idleNow ? shown : null;
   const noGate = gate.status === 'idle';
 
@@ -334,17 +421,17 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     setLiveMs(0); // clear the live counter's last frame — no ghost number while armed
     // The next rep is starting, so the previous run settles — kept, not deleted.
     pending.settleForNextRep();
-    if (signalMode) v2.startSignal(soundDistanceM * SOUND_MS_PER_M);
+    if (signalMode) v2.startSignal(soundDistanceM * SOUND_MS_PER_M, startDelays);
     else v2.arm();
-  }, [v2, pending, signalMode, soundDistanceM]);
+  }, [v2, pending, signalMode, soundDistanceM, startDelays]);
 
   // Cancel lands on idle with no result, where the timer falls back to liveMs —
   // zero it too, or a cancelled run leaves the same stale frame on screen.
   const doCancel = useCallback(() => {
     setLiveMs(0);
-    if (v2.signalState !== 'idle') v2.cancelSignal();
+    if (v2.signalState !== 'idle' || sigPending) v2.cancelSignal();
     v2.resetEngine();
-  }, [v2]);
+  }, [v2, sigPending]);
 
   const big = result ? fmt(result.ms, 3) : fmt(liveMs, isRunning ? 2 : 3);
   const resultTags = result ? formatTags(result.name, result.drill) : '';
@@ -359,6 +446,14 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
 
       {/* Who this run is for + who follows. Tap to jump to anyone. */}
       <UpNextStrip />
+
+      <StartChoice
+        available={canBeep(1)}
+        reason={noBeepReason}
+        olderGate={canBeep(1) && (v2.hw[1]?.fwVer ?? 0) < FW_MODE2}
+        locked={armed || isRunning}
+        hideWaits={short && (armed || isRunning || !!result)}
+      />
 
       {/* Drill label only — the athlete comes from the roster queue above. */}
       <Pressable style={styles.tagBar} onPress={() => setTagOpen(true)}>
@@ -377,19 +472,40 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     </>
   );
 
+  const hint =
+    sigWaiting || sigPending
+      ? ''
+      : sigRunning
+        ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
+        : v2.engineState === 'running'
+          ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
+          : hintFor(noGate ? null : help, v2.phase, devMode);
+
   const stage = (
     <>
       {armed ? (
-        <Text style={styles.phase}>{sigWaiting ? 'Set…' : 'Armed — run through the start gate'}</Text>
+        sigWaiting || sigPending ? (
+          <Text style={styles.cue}>
+            {sigPending
+              ? 'Getting the gates ready…'
+              : cue?.cue === 'set'
+                ? 'Set'
+                : cue?.cue === 'marks'
+                  ? 'On your marks'
+                  : `${cue?.full === false ? 'Set' : 'On your marks'} in ${Math.max(1, Math.ceil(((countingTo ?? clock) - clock) / 1000))}`}
+          </Text>
+        ) : (
+          <Text style={styles.phase}>Armed — run through the start gate</Text>
+        )
       ) : null}
-      {isRunning ? <Text style={styles.phase}>{sigRunning ? 'Go!' : 'Running…'}</Text> : null}
-      <Text style={[styles.timer, readout, result ? styles.timerDone : null]}>{big}</Text>
-      <Text style={styles.unit}>seconds</Text>
+      {isRunning ? <Text style={sigRunning ? styles.cue : styles.phase}>{sigRunning ? 'GO!' : 'Running…'}</Text> : null}
+      <Text style={[styles.timer, readout, result ? styles.timerDone : null, short && result ? styles.timerShort : null]}>{big}</Text>
+      <Text style={styles.unit}>{result?.unit ?? 'seconds'}</Text>
       {resultTags ? <Text style={styles.resultTags}>{resultTags}</Text> : null}
       {result?.flag ? <Text style={styles.flag}>{result.flag}</Text> : null}
 
       {result?.splits.length ? (
-        <View style={styles.splits}>
+        <View style={[styles.splits, short && styles.splitsShort]}>
           {result.splits.map((x) => (
             <Split key={x.label} label={x.label} ms={x.ms} />
           ))}
@@ -409,15 +525,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         }}
       />
 
-      <Text style={[styles.hint, wide && styles.hintWide]}>
-        {sigWaiting
-          ? 'Listen for the go beep.'
-          : sigRunning
-            ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
-            : v2.engineState === 'running'
-              ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
-              : hintFor(noGate ? null : help, v2.phase, idleNow && !result, devMode, signalMode)}
-      </Text>
+      {hint ? <Text style={[styles.hint, wide && styles.hintWide]}>{hint}</Text> : null}
       {note ? <Text style={styles.noteBad}>{note}</Text> : null}
       {devMode && dbg ? <Text style={styles.dbg}>{dbg}</Text> : null}
     </>
@@ -431,7 +539,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         <Btn label="Choose set" onPress={() => setsRef.current?.chooseSet()} disabled={!gate.adapterOn} />
       ) : !armed && !isRunning ? (
         <Btn
-          label={result ? 'Run again' : signalMode ? 'Start signal' : 'Arm gate'}
+          label={result ? 'Run again' : signalMode ? 'Start' : 'Arm gate'}
           onPress={doArm}
           disabled={!v2.ready}
           kind="go"
@@ -457,10 +565,10 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
 }
 
 /** What to do next, under the time. Nothing when the button under it already says it. */
-function hintFor(help: string | null, phase: string, waiting: boolean, devMode: boolean, signalMode: boolean): string {
+function hintFor(help: string | null, phase: string, devMode: boolean): string {
   // The Lab is the recovery tool for a stranded gate, and it is dev-only.
   if (help) return devMode && phase === 'partial' ? `${help} Or use Diagnostics → v2 Lab.` : help;
-  return waiting && signalMode ? 'Tap Start signal with the athlete set. The gate beeps set, then go.' : '';
+  return '';
 }
 
 function Split({ label, ms }: { label: string; ms: number }) {
@@ -517,12 +625,15 @@ const styles = StyleSheet.create({
   tagClear: { color: INTERACTIVE, fontSize: 15, fontWeight: '800' },
   tagSet: { color: INTERACTIVE, fontSize: 13, fontWeight: '700' },
   resultTags: { color: '#94a3b8', fontSize: 15, fontWeight: '600', marginTop: 6 },
+  cue: { color: INK, fontSize: 30, fontWeight: '800', marginBottom: 8, textAlign: 'center' },
   flag: { color: CAUTION, fontSize: 16, fontWeight: '700', marginTop: 6 },
   phase: { color: INK, fontSize: 20, fontWeight: '700', marginBottom: 8 },
   timer: { color: '#fff', fontSize: 76, fontWeight: '800', fontVariant: ['tabular-nums'] },
   timerDone: { color: INK },
+  timerShort: { fontSize: 56 },
   unit: { color: '#64748b', fontSize: 14, marginTop: -6 },
   splits: { marginTop: 20, width: '70%', alignItems: 'center' },
+  splitsShort: { marginTop: 8 },
   splitRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4, width: '100%' },
   splitLabel: { color: '#94a3b8', fontSize: 15 },
   splitVal: { color: '#e2e8f0', fontSize: 15, fontVariant: ['tabular-nums'] },

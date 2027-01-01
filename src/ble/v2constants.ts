@@ -17,6 +17,8 @@ export enum V2Evt {
   BeamClear = 0x02,
   BuzzerFired = 0x03,
   ButtonPress = 0x04,
+  /** fw_ver 5: what a gate's own run is doing. See GateRunSays. */
+  GateRun = 0x05,
 }
 
 /** Link / discovery, 0x20–0x2F. */
@@ -103,8 +105,18 @@ export const GI2_TIMING = 0x02;
 /** TF-Luna strength that means overexposed (sunlight). */
 export const LUNA_AMP_SATURATED = 65535;
 
-/** BUZZER_FIRED flags bit0: this was the "go" of a start signal. */
+/** BUZZER_FIRED flags: which beep of the start signal this was. Marks and set: fw_ver 5. */
 export const BUZZER_FLAG_START_SIGNAL = 0x01;
+export const BUZZER_FLAG_MARKS = 0x02;
+export const BUZZER_FLAG_SET = 0x04;
+
+/** The g2 firmware version (gate-g2-b14) that plays "on your marks", reports its own button
+ *  runs, and has a ninth sound. All caps2 bits were taken, so the version says it. */
+export const FW_MODE2 = 5;
+
+/** GATE_RUN [6]. */
+export const GATE_RUN_B1_ARMED = 1;
+export const GATE_RUN_B2_GO = 2;
 
 /** BEEP patterns. */
 export enum BeepPattern {

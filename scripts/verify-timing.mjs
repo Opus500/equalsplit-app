@@ -129,6 +129,72 @@ for (const s of STARTS) {
   check('finish gate never confirmed synced: withheld', e.ingest(beam(2, 2_000_000)).synced, false);
 }
 
+{
+  // The start with three beeps, and someone who leaves early. Seconds from "set"; go is at 2.
+  // Each step is [what, second, gate]. Steps reach the phone in the order written.
+  const play = (base, ...steps) => {
+    const e = new V.StartSignalEngine(1, 2);
+    e.setSynced(1, true); e.setSynced(2, true);
+    e.arm(0, 1500);
+    let out = null;
+    for (const [what, s, gate = 1] of steps) {
+      const micros = (base + Math.round(s * 1e6) + WRAP) % WRAP;
+      const flags = { marks: 2, set: 4, go: 1 }[what];
+      const r = e.ingest(flags ? { kind: 'buzzer', gateId: gate, micros, flags } : beam(gate, micros));
+      if (r) out = r;
+    }
+    return out && { total: out.totalMs, s1: out.split1Ms, s2: out.split2Ms, fs: out.falseStart, early: out.earlyMs, state: e.state };
+  };
+  const B = [['marks', -5], ['set', 0]];
+  const clean = { total: 5000, s1: 600, s2: 4400, fs: false, early: null, state: 'idle' };
+  for (const s of STARTS) {
+    check(`from ${s}: a clean start`, play(s, ...B, ['go', 2], ['x', 2.6], ['x', 7, 2]), clean);
+    check('  crossings before "set" mean nothing', play(s, ['x', -6], ['marks', -5], ['x', -3], ['x', -2, 2], ['set', 0], ['go', 2], ['x', 2.6], ['x', 7, 2]), clean);
+    check('  between "set" and go: labelled, and timed from the crossing after go', play(s, ...B, ['x', 1], ['go', 2], ['x', 2.6], ['x', 7, 2]), { ...clean, fs: true });
+    check('  the finish gate counts too', play(s, ...B, ['x', 1, 2], ['go', 2], ['x', 2.6], ['x', 7, 2]), { ...clean, fs: true });
+    check('  never back at gate 1: gate 1 to gate 2, from the LAST early crossing', play(s, ...B, ['x', 0.5], ['x', 1.58], ['go', 2], ['x', 5.27, 2]), { total: 3690, s1: null, s2: 3690, fs: true, early: 420, state: 'idle' });
+    check('  an early crossing the phone hears about after go is still early', play(s, ...B, ['go', 2], ['x', 1.9], ['x', 2.6], ['x', 7, 2]), { ...clean, fs: true });
+    check('  one just after go, heard about before it, is not', play(s, ...B, ['x', 2.01], ['go', 2], ['x', 7, 2]), { total: 5000, s1: 10, s2: 4990, fs: false, early: null, state: 'idle' });
+    check('  the report of "set" lost: the shortest wait is used', play(s, ['marks', -5], ['x', 0.4], ['x', 0.6], ['go', 2], ['x', 2.6], ['x', 7, 2]), { ...clean, fs: true });
+    check('  and a crossing that may have been before it does not count', play(s, ['marks', -5], ['x', 0.4], ['go', 2], ['x', 2.6], ['x', 7, 2]), clean);
+  }
+  check('only gate 2 was crossed after go: no splits', play(0, ...B, ['go', 2], ['x', 7, 2]), { total: 5000, s1: null, s2: null, fs: false, early: null, state: 'idle' });
+  check('nobody has finished: no run', play(0, ...B, ['x', 1, 2], ['go', 2], ['x', 2.6]), null);
+  check('a beep from the other gate is not go', play(0, ...B, ['go', 2, 2], ['x', 2.6], ['x', 7, 2]), null);
+  const old = new V.StartSignalEngine(1, 2);
+  old.setSynced(1, true); old.setSynced(2, true); old.arm(0, 1500);
+  old.ingest(beam(1, 1e6)); old.setAsked(); old.ingest(beam(1, 9e6)); old.ingest({ kind: 'buzzer', gateId: 1, micros: 20e6, flags: 1 });
+  const o = old.ingest(beam(2, 25e6));
+  check('older gate: from the moment it is asked for "set", however long ago that was', [o.falseStart, o.earlyMs, o.totalMs], [true, 11000, 16000]);
+}
+{
+  // The bytes, against what gate-g2-b14 reads (firmware/host-test, mode2-start).
+  const f = V.buildFullStart(1, { marksMs: 3000, setMs: 2000, goMinMs: 1500, goMaxMs: 1501 }, 7);
+  check('START_SIGNAL, whole', [...f], [0x3a, 1, 0xdc, 5, 0xdd, 5, 0xb8, 0x0b, 0xd0, 7, 7]);
+  check('carried inside a SET_PARAM', [...V.buildCarried(f)], [0x36, 1, 0, 0xff, 0, ...f]);
+  check('the cancel, to every gate', [...V.buildCarried(V.buildStartSignal(0xff, 0, 0))], [0x36, 0xff, 0, 0xff, 0, 0x3a, 0xff, 0, 0, 0, 0]);
+  check('GATE_RUN', [0, 1, 2].map((x) => V.parseV2Frame(new Uint8Array([5, 2, 1, 0, 0, 0, x]))).map((x) => [x.kind, x.gateId, x.micros, x.says]), [['gateRun', 2, 1, 'stopped'], ['gateRun', 2, 1, 'armed'], ['gateRun', 2, 1, 'go']]);
+}
+{
+  const P = await import('../src/ble/startPlan.ts');
+  const D = P.DEFAULT_DELAYS;
+  check('the waits Louis asked for', [D.marks, D.set, D.go].map(P.describeWait), ['10 s', '5 s', '1.5 to 3 s']);
+  check('nothing saved, rubbish, or out of range: the defaults', [null, '{', '{"marks":{"min":-1,"max":5},"go":{"min":5000,"max":2000},"set":{"min":1,"max":1}}'].map(P.parseDelays), [D, D, D]);
+  const mine = { marks: { min: 0, max: 0 }, set: { min: 2000, max: 8000 }, go: { min: 2000, max: 2000 } };
+  check('saved waits come back', P.parseDelays(JSON.stringify(mine)), mine);
+  check('the ends of a range push each other, never cross', [P.moveWait(D.go, 'min', 4000, 'go'), P.moveWait(D.go, 'max', 1000, 'go')], [{ min: 4000, max: 4000 }, { min: 1000, max: 1000 }]);
+  check('limits hold: set to go is never 0, which would be a cancel', [P.moveWait(D.go, 'both', 0, 'go').min, P.moveWait(D.marks, 'both', 1e9, 'marks').max, P.moveWait(D.marks, 'both', -1, 'marks').min], [500, 60000, 0]);
+  check('every wait fits the gate\'s 16 bits', Object.values(P.WAIT_LIMITS).every((l) => l.max <= 65535), true);
+  let bad = 0;
+  for (const key of ['marks', 'set', 'go']) for (let v = P.WAIT_LIMITS[key].min; v <= P.WAIT_LIMITS[key].max; v += P.WAIT_LIMITS[key].step) {
+    const r = P.setRandom({ min: v, max: v }, true, key);
+    if (!(r.min < r.max) || r.min < P.WAIT_LIMITS[key].min || r.max > P.WAIT_LIMITS[key].max) bad++;
+    const f = P.setRandom(r, false, key); if (f.min !== f.max) bad++;
+  }
+  check('fixed to random always opens a range, and back closes it', bad, 0);
+  check('a pick stays inside', [0, 0.5, 0.999999].map((x) => P.pickWait(D.go, () => x)), [1500, 2250, 3000]);
+}
+
 console.log('\n5. gate clock to phone clock (the live figure only)');
 {
   const s = (rttMs, gateUs, midPhoneMs) => ({ rttMs, gateUs, midPhoneMs });
@@ -147,7 +213,7 @@ check('buzzer / button', [P(3, 1, 1, 0, 0, 0, 1)?.kind, P(4, 1, 1, 0, 0, 0, 0)?.
 check('heartbeat, with and without a set', [P(0x20, 1, 2, 3, 4, 5, 6, 2), P(0x20, 1, 2, 3, 4, 5, 6)].map((f) => [f.mac, f.setNumber]), [['01:02:03:04:05:06', 2], ['01:02:03:04:05:06', null]]);
 check('ping reply', P(0x40, 1, 0, 0, 0, 2, 0, 0, 0x80), { kind: 'pingReply', appMicros: 1, gateMicros: 0x80000002 });
 {
-  const MIN = { 1: 7, 2: 7, 3: 7, 4: 7, 0x20: 7, 0x40: 9, 0x41: 8, 0x22: 10, 0x23: 7 };
+  const MIN = { 1: 7, 2: 7, 3: 7, 4: 7, 5: 7, 0x20: 7, 0x40: 9, 0x41: 8, 0x22: 10, 0x23: 7 };
   let threw = 0, shortOk = 0, unknownOk = 0;
   for (let type = 0; type < 256; type++) {
     for (let len = 0; len <= 32; len++) {
@@ -232,6 +298,29 @@ const status = (caps, ...tail) => P(0x41, 1, 100, 0, 0xff, 0, 3, caps, ...tail);
   check('a gate that says it stopped is believed after a second', play(['press', 1, 1], ['idle', 1, 2], ['idle', 1, 3.5], ['x', 1, 5], ['x', 2, 9]), []);
   check('but not on one report', play(['press', 1, 1], ['idle', 1, 2], ['busy', 1, 3.5], ['x', 1, 5], ['x', 2, 9]), [4000]);
   check('a lost link forgets everything', play(...run, ['gone'], ['press', 1, 20], ['x', 1, 25], ['x', 2, 30]), [4000, 5000]);
+  {
+    // Gates that say what they are doing (fw_ver 5). Seconds; [says, gate, when].
+    const tell = (base, ...steps) => {
+      const o = new V.StandaloneObserver();
+      const out = [];
+      o.onRun = (r) => out.push([r.button, r.totalMs, r.split1Ms, r.splitMs]);
+      for (const [what, gate, s, at = s] of steps) {
+        const us = (base + s * 1e6) % WRAP;
+        if (what === 'x') o.onBeam('break', gate, us, at * 1000); else o.gateRun(gate, what, us, at * 1000);
+      }
+      return out;
+    };
+    for (const s of STARTS) {
+      check(`from ${s}: button 2, from its go`, tell(s, ['go', 1, 2], ['x', 1, 2.5], ['x', 2, 6]), [[2, 4000, 500, 3500]]);
+      check('  button 1', tell(s, ['armed', 1, 2], ['x', 1, 2.5], ['x', 2, 6]), [[1, 3500, null, 3500]]);
+      check('  a crossing from before the go is not the run\'s', tell(s, ['go', 1, 2], ['x', 1, 1.9, 2.1], ['x', 1, 2.5], ['x', 2, 6]), [[2, 4000, 500, 3500]]);
+    }
+    check('stopped: nothing', tell(0, ['go', 1, 2], ['x', 1, 2.5], ['stopped', 1, 3], ['x', 2, 6]), []);
+    check('the other gate stopping is not this one', tell(0, ['go', 1, 2], ['x', 1, 2.5], ['stopped', 2, 3], ['x', 2, 6]), [[2, 4000, 500, 3500]]);
+    check('straight into the next run: no result to clear first', tell(0, ['go', 1, 2], ['x', 1, 2.5], ['x', 2, 6], ['go', 1, 20], ['x', 1, 21], ['x', 2, 25]), [[2, 4000, 500, 3500], [2, 5000, 1000, 4000]]);
+    check('armed for 20 minutes is still armed', tell(0, ['armed', 1, 2], ['x', 1, 1200], ['x', 2, 1204]), [[1, 4000, null, 4000]]);
+    check('a "stopped" that got lost: the go expires', tell(0, ['go', 1, 2], ['x', 1, 40], ['x', 2, 44]), []);
+  }
   check('the gate gives up after 30 s, so nothing is saved', play(['press', 1, 1], ['x', 1, 5], ['x', 2, 40]), []);
 }
 

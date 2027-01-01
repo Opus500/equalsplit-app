@@ -45,6 +45,7 @@ import {
   pickVideo,
 } from '../video/clips';
 import { acceptForReview, seriesTimeSource } from '../video/timing';
+import { goNote } from '../runs/flags';
 import { effectiveRunDate, isBackdated, sameLocalDay } from '../runs/rundate';
 import { RunDateModal, confirmRunDate } from '../runs/RunDateEditor';
 import { VideoPlayerModal } from './VideoPlayerModal';
@@ -171,9 +172,7 @@ export function AthleteDetailModal({
                 ? `${rep.intervals.length} × ${rep.intervals.map((ms) => (ms / 1000).toFixed(2)).join(' / ')}`
                 : runStartSource(r.raw_json) === 'tap'
                   ? `hand-started · ±${HAND_START_ERROR_MS}ms`
-                  : runStartSource(r.raw_json) === 'buzzer'
-                    ? 'buzzer start · includes reaction'
-                    : null,
+                  : goNote(r.raw_json),
           };
         }),
       ),
