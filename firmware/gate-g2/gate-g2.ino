@@ -25,11 +25,11 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b14-mode2 (b12 + three-beep start from the phone)"
+#define FW_BUILD "gate-g2-b15-starts (b14 + the app decides the beeps of a start)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
-// b13 is the 8-set build on feature/v3-more-sets. b14 does not contain it.
+// b13 is the 8-set build on feature/v3-more-sets. b14 and b15 do not contain it.
 // PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
 // partitions.csv beside this file - the core copies it over whatever the IDE menu
 // says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the
@@ -66,8 +66,9 @@ uint8_t bootedSetNumber = 1;   // the set we actually came up on (STATUS caps bi
 static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); }
 
 // ===================== v2 wire constants (FROZEN, §5) =======================
-#define V2_FW_VER 5   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
+#define V2_FW_VER 6   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
                       // 5: START_SIGNAL with "on your marks", GATE_RUN, a ninth sound.
+                      // 6: START_BEEPS, and commands of up to CMD_BYTES_MAX bytes.
 // Events 0x01-0x0F
 #define V2_BEAM_BREAK    0x01
 #define V2_BEAM_CLEAR    0x02
@@ -80,6 +81,7 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define BF_GO 0x01               // BUZZER_FIRED flags: which beep of the start signal this is
 #define BF_MARKS 0x02
 #define BF_SET 0x04
+#define BF_STEP_SHIFT 4          // bits 4-7: which step of START_BEEPS, from 1. 0 for a START_SIGNAL
 // Link / discovery 0x20-0x2F
 #define V2_HEARTBEAT     0x20
 #define V2_TIME_SYNC     0x21
@@ -117,8 +119,12 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define PID_AUTO_OFF_MIN       0x000D   // minutes idle before deep sleep, 0 = never (default)
 // Not a setting: the rest of the frame, from [5], is a command to run. An a3 gate with the
 // phone drops commands it does not know but passes every SET_PARAM on whole, so this is how
-// START_SIGNAL gets through one. b14 on.
+// START_SIGNAL gets through one. b14 on. An a3 gate passes on 32 bytes at most.
 #define PID_COMMAND            0x00FF
+// The same, from b15 on, and passed on as it came. Every build does that with this number, b14
+// too (it drops a command it does not know out of 0x00FF), so a new command reaches the gate that
+// knows it through any older one. START_BEEPS, and anything newer, goes this way.
+#define PID_COMMAND_WHOLE      0x00FE
 // 0x0010 + event: one beep's pitch, length and count, packed (soundPack). 0 = its default.
 // Rev 3 only, and never while timing.
 #define PID_BEEP_BASE          0x0010
@@ -129,6 +135,7 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define V2_ARM           0x38   // cmd (bridge only): app timing session armed/disarmed
 #define V2_BEEP          0x39   // cmd (targeted): play a feedback pattern
 #define V2_START_SIGNAL  0x3A   // cmd (targeted): "set ... go", BUZZER_FIRED at go
+#define V2_START_BEEPS   0x3C   // cmd (targeted): a start as a list of beeps and waits, the last one GO
 #define V2_PREVIEW       0x3B   // cmd (targeted): live distance preview on/off
 #define V2_DIST          0x23   // link: one live distance reading (preview only)
 #define GATE_INFO_VER    1
@@ -379,9 +386,12 @@ uint8_t  finTellLeft = 0; unsigned long finTellAtMs = 0;      // telling the par
 const unsigned long FIN_TELL_DELAY_MS = 100, FIN_TELL_GAP_MS = 60;   // once the crossing's own messages are out
 // start signal
 bool     ssPending = false;        // from START_SIGNAL to "go"
-uint8_t  ssNext = EV_GO;           // the beep that comes next: EV_MARKS, EV_SET or EV_GO
-unsigned long ssAtMs = 0;          // and when
-uint16_t ssSetAfterMs = 0, ssGoMinMs = 0, ssGoMaxMs = 0;
+// One beep of a start, and the wait before it: random from minMs to maxMs, counted from the
+// end of the beep before (the first from the command). The last one is GO.
+struct StartStep { Sound snd; uint16_t duty, gapMs, minMs, maxMs; uint8_t bf; };
+const uint8_t SS_MAX = 12;
+StartStep ssStep[SS_MAX]; uint8_t ssCount = 0, ssNext = 0;
+unsigned long ssAtMs = 0;          // when step ssNext sounds
 uint8_t  ssSeq = 0; unsigned long ssSeqMs = 0; bool ssSeqValid = false;   // the app sends each start in copies
 bool     ssFromPhone = false;      // this gate's phone asked for one: if it leaves, call it off
 
@@ -409,13 +419,14 @@ unsigned long lastHeartbeatMs = 0;
 // earlier ones (a dropped ARM leaves the sensor free to go to 10 Hz mid-rep).
 // Single producer (NimBLE task), single consumer (loop).
 #define V2_CMD_SLOTS 12
-uint8_t v2CmdBuf[V2_CMD_SLOTS][32];
+#define CMD_BYTES_MAX 64            // one command, from the phone or the radio. It was 32 up to b14, and is in a3
+uint8_t v2CmdBuf[V2_CMD_SLOTS][CMD_BYTES_MAX];
 uint8_t v2CmdLen[V2_CMD_SLOTS];
 volatile uint8_t v2CmdHead = 0, v2CmdTail = 0;
 
 // ===================== inbound ESP-NOW staging =============================
 #define V2_RX_SLOTS 8
-uint8_t v2Rx[V2_RX_SLOTS][32];
+uint8_t v2Rx[V2_RX_SLOTS][CMD_BYTES_MAX];
 uint8_t v2RxLen[V2_RX_SLOTS];
 uint8_t v2RxMac[V2_RX_SLOTS][6];           // g1: radio src_addr, for peer tracking
 volatile uint8_t v2RxHead = 0, v2RxTail = 0;
@@ -563,7 +574,11 @@ void finishBeepAt(unsigned long atMs);
 void finishBeepCancel();
 void finishBeepFromApp(unsigned long nowMs);
 void buzzService(unsigned long nowMs);
-void startSignalBegin(uint8_t first, uint16_t marksMs, uint16_t setMs, uint16_t minMs, uint16_t maxMs);
+StartStep startStep(uint8_t ev, uint16_t minMs, uint16_t maxMs, uint8_t bf);
+bool startBeepsRead(const uint8_t* f, uint8_t len, StartStep* to);
+void startSignalBegin(const StartStep* steps, uint8_t count);
+bool startIsCopy(uint8_t seq);
+uint32_t startWaitMs(const StartStep& s);
 void startSignalCancel();
 void startSignalPhoneLeft();
 void startSignalService(unsigned long nowMs);
@@ -992,7 +1007,8 @@ bool v2SeenEvent(const uint8_t* f) {
   return false;
 }
 
-void v2Rebroadcast(const uint8_t* f, uint8_t len) { esp_now_send(bcastMAC, f, len); }
+bool cmdPassedOn = false;            // running a command whose wrapper has already been passed on
+void v2Rebroadcast(const uint8_t* f, uint8_t len) { if (!cmdPassedOn) esp_now_send(bcastMAC, f, len); }
 
 void v2DoAssignIds(const uint8_t* f, uint8_t len) {
   if (len < 2) return;
@@ -1086,6 +1102,13 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
         if (f[5] != V2_SET_PARAM) v2ExecCommand(&f[5], len - 5, fromBle);   // relays the inner one itself
         break;
       }
+      if (len >= 9 && f[3] == PID_COMMAND_WHOLE && f[4] == 0) {
+        if (fromBle) v2Rebroadcast(f, len);
+        cmdPassedOn = true;
+        if (f[5] != V2_SET_PARAM) v2ExecCommand(&f[5], len - 5, fromBle);
+        cmdPassedOn = false;
+        break;
+      }
       v2DoSetParam(f, len);
       if (fromBle) v2Rebroadcast(f, len);
       break;
@@ -1150,14 +1173,32 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
         if (fromBle) ssFromPhone = mx != 0;
         if (tgt == v2GateId || tgt == GATE_ID_ALL) {
           if (mx == 0) startSignalCancel();
-          else if (len < 11) startSignalBegin(EV_SET, 0, 0, mn, mx);
-          else {
-            // Copies of a start already taken. Remembered past a cancel, or a late copy would
-            // bring the start back.
-            bool copy = ssSeqValid && f[10] == ssSeq && ageMs(millis(), ssSeqMs) < 3000;
-            ssSeq = f[10]; ssSeqMs = millis(); ssSeqValid = true;
-            if (!copy) startSignalBegin(EV_MARKS, (uint16_t)(f[6] | (f[7] << 8)), (uint16_t)(f[8] | (f[9] << 8)), mn, mx);
+          else if (len < 11) {
+            StartStep s[2] = { startStep(EV_SET, 0, 0, BF_SET), startStep(EV_GO, mn, mx, BF_GO) };
+            startSignalBegin(s, 2);
           }
+          else {
+            uint16_t marks = (uint16_t)(f[6] | (f[7] << 8)), set = (uint16_t)(f[8] | (f[9] << 8));
+            StartStep s[3] = { startStep(EV_MARKS, marks, marks, BF_MARKS), startStep(EV_SET, set, set, BF_SET), startStep(EV_GO, mn, mx, BF_GO) };
+            if (!startIsCopy(f[10])) startSignalBegin(s, 3);
+          }
+        }
+      }
+      if (fromBle) v2Rebroadcast(f, len);
+      break;
+    // A start the app puts together: [2] seq [3] how many steps, then for each step
+    //   [0]     bits 0-5: one of this gate's sounds, or 63 = the sound follows
+    //           bit 6: random wait, a longest one follows the shortest. bit 7: this beep is GO
+    //   [1..2]  the wait before it, ms      [+2] the longest, if random
+    //   [+4]    its own sound, if 63: as in PID_BEEP_BASE, and bits 25-26 loudness (0 quiet, 1, 2 loud)
+    // GO is the last step and no other. Anything wrong: nothing is played, and the app, which
+    // hears of every beep, says so. Calling it off is START_SIGNAL with max 0, as before.
+    case V2_START_BEEPS:
+      if (len >= 4) {
+        if (fromBle) ssFromPhone = true;
+        if (f[1] == v2GateId || f[1] == GATE_ID_ALL) {
+          static StartStep s[SS_MAX];
+          if (startBeepsRead(f, len, s) && !startIsCopy(f[2])) startSignalBegin(s, f[3]);
         }
       }
       if (fromBle) v2Rebroadcast(f, len);
@@ -1212,7 +1253,7 @@ void v2HandleFrame(const uint8_t* f, uint8_t len) {
 }
 
 void v2StageInbound(const uint8_t* d, int len, const uint8_t* srcMac) {
-  if (len < 1 || len > 32) return;
+  if (len < 1 || len > CMD_BYTES_MAX) return;
   uint8_t nh = (v2RxHead + 1) % V2_RX_SLOTS;
   if (nh == v2RxTail) return;            // full: drop
   memcpy(v2Rx[v2RxHead], d, len);
@@ -2015,17 +2056,57 @@ void buzzService(unsigned long nowMs) {
   }
 }
 
-// "On your marks", "set", go. Each wait counts from the end of the beep before it. Every beep
-// is reported as it starts (BUZZER_FIRED, flags = which one), so the app's words follow the
-// gate and never a timer of its own. The go is the timing reference: stamped in the shared
-// clock at the instant its tone starts. The app takes off the sound's travel time.
-void startSignalBegin(uint8_t first, uint16_t marksMs, uint16_t setMs, uint16_t minMs, uint16_t maxMs) {
+// A start is a list of beeps, each with the wait before it. Every beep is reported as it starts
+// (BUZZER_FIRED, flags = which one), so the app's words follow the gate and never a timer of its
+// own. The go is the timing reference: stamped in the shared clock at the instant its tone
+// starts. The app takes off the sound's travel time.
+StartStep startStep(uint8_t ev, uint16_t minMs, uint16_t maxMs, uint8_t bf) {
+  return { evSound[ev], EV_DUTY[ev], EV_GAP_MS[ev], minMs, maxMs, bf };
+}
+bool startBeepsRead(const uint8_t* f, uint8_t len, StartStep* to) {
+  uint8_t n = f[3], p = 4;
+  if (n < 1 || n > SS_MAX) return false;
+  for (uint8_t i = 0; i < n; i++) {
+    if (p + 3 > len) return false;
+    uint8_t what = f[p], ev = what & 0x3F;
+    bool go = (what & 0x80) != 0;
+    if (go != (i == n - 1)) return false;
+    uint16_t mn = (uint16_t)(f[p + 1] | (f[p + 2] << 8)), mx = mn;
+    p += 3;
+    if (what & 0x40) {
+      if (p + 2 > len) return false;
+      mx = (uint16_t)(f[p] | (f[p + 1] << 8)); p += 2;
+    }
+    uint8_t bf = (uint8_t)((i + 1) << BF_STEP_SHIFT) | (go ? BF_GO : ev == EV_MARKS ? BF_MARKS : ev == EV_SET ? BF_SET : 0);
+    if (ev < EV_COUNT) to[i] = startStep(ev, mn, mx, bf);
+    else if (ev == 0x3F) {
+      if (p + 4 > len) return false;
+      uint32_t v = rd32(&f[p]); uint8_t loud = (v >> 25) & 3; p += 4;
+      Sound snd;
+      if (!soundUnpack(v & 0x1FFFFFFUL, snd)) return false;
+      to[i] = { snd, loud == 0 ? QUIET : loud == 1 ? MID : LOUD, 100, mn, mx, bf };
+    }
+    else return false;
+  }
+  return true;
+}
+// The app sends each start in copies. Remembered past a cancel, or a late copy would bring the
+// start back.
+bool startIsCopy(uint8_t seq) {
+  bool copy = ssSeqValid && seq == ssSeq && ageMs(millis(), ssSeqMs) < 3000;
+  ssSeq = seq; ssSeqMs = millis(); ssSeqValid = true;
+  return copy;
+}
+uint32_t startWaitMs(const StartStep& s) {
+  return s.maxMs > s.minMs ? s.minMs + esp_random() % ((uint32_t)(s.maxMs - s.minMs) + 1) : s.minMs;
+}
+void startSignalBegin(const StartStep* steps, uint8_t count) {
   if (hwRev < 3) return;
   finishBeepCancel();
   if (ssPending) buzzStop();                      // replaced by a new one
-  ssGoMinMs = minMs; ssGoMaxMs = maxMs < minMs ? minMs : maxMs;
-  ssSetAfterMs = setMs;
-  ssNext = first; ssAtMs = millis() + marksMs;
+  memcpy(ssStep, steps, count * sizeof(StartStep));
+  ssCount = count; ssNext = 0;
+  ssAtMs = millis() + startWaitMs(ssStep[0]);
   ssPending = true;
   markActivity();
   lastInfoFlags = 0xFF;                           // partners: full rate now
@@ -2046,22 +2127,20 @@ void startSignalPhoneLeft() {
   esp_now_send(bcastMAC, f, sizeof(f));
   rebSchedule(f, 2);
 }
-// How long a sound lasts, first beep to last.
-uint32_t soundLenMs(uint8_t ev) {
-  return (uint32_t)evSound[ev].ms * evSound[ev].n + (uint32_t)EV_GAP_MS[ev] * (evSound[ev].n - 1);
-}
 void startSignalService(unsigned long nowMs) {
   if (!ssPending) return;
-  uint8_t ev = ssNext;
-  if (!plOn) buzzTune(evSound[ev].hz);            // in the silence, so the beep itself has nothing to set up
+  const StartStep& s = ssStep[ssNext];
+  if (!plOn) buzzTune(s.snd.hz);                  // in the silence, so the beep itself has nothing to set up
   if ((long)(nowMs - ssAtMs) < 0) return;
-  if (ev == EV_GO) ssPending = false;
-  buzzStart(evSound[ev], EV_DUTY[ev], EV_GAP_MS[ev], true);
+  bool go = (s.bf & BF_GO) != 0;
+  if (go) ssPending = false;
+  buzzStart(s.snd, s.duty, s.gapMs, true);
   uint32_t us = sharedMicros();
-  v2EmitLocalEvent(V2_BUZZER_FIRED, us, ev == EV_GO ? BF_GO : ev == EV_SET ? BF_SET : BF_MARKS);
-  if (ev == EV_MARKS) { ssNext = EV_SET; ssAtMs = nowMs + soundLenMs(ev) + ssSetAfterMs; }
-  else if (ev == EV_SET) { ssNext = EV_GO; ssAtMs = nowMs + soundLenMs(ev) + ssGoMinMs + esp_random() % ((uint32_t)(ssGoMaxMs - ssGoMinMs) + 1); }
-  else lastInfoFlags = 0xFF;
+  v2EmitLocalEvent(V2_BUZZER_FIRED, us, s.bf);
+  if (go) { lastInfoFlags = 0xFF; return; }
+  uint32_t lengthMs = (uint32_t)s.snd.ms * s.snd.n + (uint32_t)s.gapMs * (s.snd.n - 1);   // first beep to last
+  ssNext++;
+  ssAtMs = nowMs + lengthMs + startWaitMs(ssStep[ssNext]);
 }
 
 // ===================== g2: GATE_INFO (0x22) ================================

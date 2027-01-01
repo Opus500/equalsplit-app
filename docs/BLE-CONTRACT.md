@@ -609,7 +609,7 @@ g1 only wires reserved space (param `0x0009`, caps bits 4–7).
 
 ## 19. g2 additions (v3 board) — additive only
 
-Firmware `gate-g2` (`fw_ver` 4, 5 from b14; `proto_ver` stays 2). **No existing frame changes layout or
+Firmware `gate-g2` (`fw_ver` 4, 5 from b14, 6 from b15; `proto_ver` stays 2). **No existing frame changes layout or
 meaning.** Everything below is either a new type byte (ignored by a3 firmware's
 `default: break` and by the pre-g2 app parser, which returns null for unknown types) or bytes
 appended after a frame's frozen length (the app parser checks *minimum* lengths). Proven against
@@ -696,6 +696,22 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b15-starts: the app decides the beeps of a start.** `fw_ver` **6**. Built on b14; no 8 sets either. A new
+kind of start needs only an app that sends a different list. Everything b14 and older apps send works as before.
+- `START_BEEPS` (0x3C): `[1] target [2] seq [3] number of steps`, then the steps, up to 12. One step is:
+  - `u8`: bits 0-5 one of the gate's nine sounds, or 63 = the sound follows; bit 6 random wait; bit 7 this is GO.
+  - `u16` the wait before it in ms, from the end of the beep before (the first: from the command). If random, a
+    second `u16`, the longest wait; the gate picks.
+  - if 63, `u32` the sound: packed as in `SET_PARAM 0x0010`, and bits 25-26 loudness (0 quiet, 1 medium, 2 loud).
+- GO is the last step and only the last. Otherwise, or if anything is out of range or cut short, nothing is played.
+  The app finds out because no beep is reported.
+- Copies, `seq`, cancel (`START_SIGNAL` with `max` 0) and a phone that leaves: as in b14.
+- `BUZZER_FIRED` flags bits 4-7: the step, from 1. 0 when the start came as a `START_SIGNAL`. Bits 0-2 as in b14.
+- Sent inside `SET_PARAM` param **`0x00FE`**: like `0x00FF`, but the gate with the phone passes it on as it came.
+  Every build back to a3 does that, so a new command reaches the gate that knows it through any older one. New
+  commands go this way. (b14 drops an unknown command out of `0x00FF`.)
+- Length: b15 takes and passes on 64 bytes, a3 to b14 only 32. Three random steps are 24 with the wrapper.
 
 **gate-g2-b14-mode2: the whole start from the phone.** `fw_ver` **5**. That is how the app knows; all eight `caps2`
 bits are taken. Built on b12. It does not contain the 8-set build (b13).

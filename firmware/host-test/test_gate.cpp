@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal mode2-start mode2-cancel mode2-leave mode2-random mode2-sounds gate-run"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal mode2-start mode2-cancel mode2-leave mode2-random mode2-sounds mode2-beeps mode2-bad mode2-long gate-run"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -526,6 +526,46 @@ int main(int argc, char** argv) {
       printf("  40 starts: set to go from %.0f to %.0f ms\n", mn, mx); check("always inside the range, and spread over it", !bad && mn > 1497 && mx < 3006 && mn < 1750 && mx > 2750);
       t0 = UB.g.t; write(UB, start(50, 50, 3000, 1000, 120)); runTo(t0 + 5 * S); auto p = sounds(UA, t0); check("a range the wrong way round waits the longer one", p.size() == 3 && near_(p[2].at - p[1].at - 100, 3000, 5));
       t0 = UB.g.t; write(UB, start(60000, 0, 0, 0, 121)); runTo(t0 + 1 * S); check("a set to go of 0 is still a cancel", !A::ssPending);
+    } else if (s == "mode2-beeps" || s == "mode2-bad" || s == "mode2-long") {
+      // START_BEEPS: the app lists the beeps. One step: {sound | 64 random | 128 GO, min, max, own sound}
+      struct St { int what, mn, mx; uint32_t snd; };
+      auto list = [&](int seq, std::vector<St> v) { std::vector<uint8_t> f{0x36, 1, 0, 0xFE, 0, 0x3C, 1, (uint8_t)seq, (uint8_t)v.size()};
+        for (auto& x : v) { f.push_back(lo(x.what)); f.push_back(lo(x.mn)); f.push_back(hi(x.mn)); if (x.what & 64) { f.push_back(lo(x.mx)); f.push_back(hi(x.mx)); } if ((x.what & 63) == 63) for (int i = 0; i < 4; i++) f.push_back((uint8_t)(x.snd >> (8 * i))); } return f; };
+      auto own = [](uint32_t hz, uint32_t ms, uint32_t n, uint32_t loud) { return hz | (ms << 12) | (n << 22) | (loud << 25); };
+      const int GO = 128, RND = 64, OWN = 63;
+      if (s == "mode2-beeps") {
+        auto full = list(1, {{8, 3000, 0, 0}, {6, 2000, 0, 0}, {7 | GO | RND, 1500, 1500, 0}}); check("marks, set, GO with a random wait fits an a3 gate's 32 bytes", full.size() <= 32 && list(1, {{8 | RND, 1, 2, 0}, {6 | RND, 1, 2, 0}, {7 | GO | RND, 1, 2, 0}}).size() == 24);
+        for (int i = 0; i < 3; i++) { write(UB, full); runTo(UB.g.t + 0.06 * S); } bool busy = false; runTo(t0 + 2.9 * S, [&] { if (UB.g.t > t0 + 1 * S) busy = A::ssPending && bBusy(true); }); check("both gates know while it waits", busy);
+        runTo(t0 + 9 * S); auto p = sounds(UA, t0); hear("marks, set, go", p); auto ev = got(3);
+        check("the same start as START_SIGNAL gives, once", p.size() == 3 && sounds(UB, t0).empty() && near_(p[0].at, 3000, 15) && near_(p[1].at - p[0].at - 100, 2000, 5) && near_(p[2].at - p[1].at - 100, 1500, 5) && p[0].duty == 256 && p[2].duty == 511 && near_(p[2].ms, 800, 3));
+        check("each beep is reported with its step", ev.size() == 3 && ev[0].first == (0x10 | 2) && ev[1].first == (0x20 | 4) && ev[2].first == (0x30 | 1));
+        // quick start
+        UB.g.notes.clear(); t0 = UB.g.t; for (int i = 0; i < 3; i++) { write(UB, list(2, {{7 | GO, 3000, 0, 0}})); runTo(UB.g.t + 0.06 * S); } runTo(t0 + 6 * S); p = sounds(UA, t0); hear("GO only", p); ev = got(3);
+        uint32_t at = p.size() ? (uint32_t)localUs(UA.g, t0 + p[0].at * 1000) + (uint32_t)A::clkOffset : 0;
+        check("one beep, GO, after its wait", p.size() == 1 && near_(p[0].at, 3000, 15) && near_(p[0].ms, 800, 3) && p[0].duty == 511 && ev.size() == 1 && ev[0].first == (0x10 | 1));
+        check("stamped within 0.1 ms of its first sound", ev.size() == 1 && std::abs((int32_t)(ev[0].second - at)) < 100);
+        t0 = UB.g.t; write(UB, list(3, {{7 | GO, 0, 0, 0}})); runTo(t0 + 2 * S); p = sounds(UA, t0); check("no wait: GO at once", p.size() == 1 && p[0].at < 60);
+        double mn = 1e9, mx = 0; int bad = 0; for (int i = 0; i < 40; i++) { t0 = UB.g.t; write(UB, list(10 + i, {{7 | GO | RND, 2000, 4000, 0}})); runTo(t0 + 5.5 * S); auto q = sounds(UA, t0); if (q.size() != 1) { bad++; continue; } mn = std::min(mn, q[0].at); mx = std::max(mx, q[0].at); }
+        printf("  40 quick starts: GO after %.0f to %.0f ms\n", mn, mx); check("random 2 to 4 s: always inside, and spread over it", !bad && mn > 1995 && mx < 4060 && mn < 2300 && mx > 3700);
+        t0 = UB.g.t; auto q1 = list(60, {{7 | GO, 2000, 0, 0}}); write(UB, q1); runTo(t0 + 1 * S); write(UB, cancel); double c = UB.g.t; runTo(c + 0.03 * S); write(UB, q1); runTo(c + 5 * S); check("cancelled: no GO, not even from a late copy", sounds(UA, t0).empty() && !A::ssPending && !bBusy(false));
+        t0 = UB.g.t; write(UB, start(500, 500, 500, 500, 61)); runTo(t0 + 0.2 * S); write(UB, list(62, {{7 | GO, 1000, 0, 0}})); runTo(t0 + 5 * S); p = sounds(UA, t0); check("one kind of start replaces the other", p.size() == 1 && p[0].duty == 511);
+        // a start nobody has thought of yet
+        t0 = UB.g.t; UB.g.notes.clear(); write(UB, list(63, {{OWN, 500, 0, own(1500, 60, 2, 0)}, {6, 400, 0, 0}, {OWN | GO, 700, 0, own(3000, 400, 1, 2)}})); runTo(t0 + 5 * S); p = sounds(UA, t0); hear("sounds of the app's own", p); ev = got(3);
+        check("any sounds, loudness and waits the app likes", p.size() == 4 && p[0].hz == 1500 && p[0].duty == 102 && near_(p[2].at - p[1].at - 60, 400, 5) && p[3].hz == 3000 && p[3].duty == 511 && near_(p[3].at - p[2].at - 100, 700, 5) && near_(p[3].ms, 400, 3) && ev.size() == 3 && ev[0].first == 0x10 && ev[2].first == (0x30 | 1));
+        check("the gate's saved sounds are untouched, and the pitch never changes mid-sound", A::evSound[7].hz == 2000 && UA.g.tunedLoud == 0);
+      } else if (s == "mode2-bad") {
+        std::vector<std::pair<const char*, std::vector<uint8_t>>> bad = {
+          {"no steps", list(1, {})}, {"more steps than it holds", list(2, {})}, {"no GO", list(3, {{8, 100, 0, 0}})}, {"GO before the end", list(4, {{7 | GO, 100, 0, 0}, {6, 100, 0, 0}})}, {"two GOs", list(5, {{7 | GO, 100, 0, 0}, {7 | GO, 100, 0, 0}})},
+          {"a sound this gate does not have", list(6, {{9, 100, 0, 0}, {7 | GO, 100, 0, 0}})}, {"a pitch out of range", list(7, {{OWN | GO, 100, 0, own(9, 100, 1, 2)}})}, {"cut short in a wait", list(8, {{8, 100, 0, 0}, {7 | GO, 100, 0, 0}})}, {"cut short in a sound", list(9, {{OWN | GO, 100, 0, own(2000, 100, 1, 2)}})}};
+        bad[1].second[8] = 200; bad[7].second.pop_back(); bad[8].second.pop_back();
+        for (auto& x : bad) { t0 = UB.g.t; UB.g.notes.clear(); write(UB, x.second); runTo(t0 + 1 * S); check(x.first, sounds(UA, t0).empty() && !A::ssPending && got(3).empty()); }
+        t0 = UB.g.t; write(UB, list(20, {{6, 1000, 0, 0}, {7 | GO, 1000, 0, 0}})); runTo(t0 + 0.3 * S); write(UB, bad[5].second); runTo(t0 + 5 * S); check("a bad one does not disturb a good one", sounds(UA, t0).size() == 2);
+      } else {                          // longer than an a3 gate passes on: both gates on this build
+        std::vector<St> v; for (int i = 0; i < 10; i++) v.push_back({6 | RND, 200, 200, 0}); v.push_back({7 | GO | RND, 300, 300, 0}); auto f = list(1, v); printf("  %d bytes\n", (int)f.size());
+        write(UB, f); runTo(t0 + 8 * S); check("eleven beeps with random waits, through the other gate", f.size() == 64 && sounds(UA, t0).size() == 11);
+        for (int k = 0; k < 2; k++) { Unit& u = k ? UB : UA; if (k) disconnect(UA); connect(u); runTo(u.g.t + 2 * S); write(u, {0x38, 0}); runTo(u.g.t + 0.1 * S); t0 = u.g.t; write(u, list(30 + k, {{7 | GO, 2000, 0, 0}})); runTo(t0 + 1 * S); disconnect(u); runTo(t0 + 5 * S);
+          check(k ? "phone leaves the other gate in a quick start: no GO" : "phone leaves the start gate in a quick start: no GO", sounds(UA, t0).empty() && !A::ssPending); }
+      }
     } else if (s == "mode2-sounds") {
       auto val = [](uint32_t hz, uint32_t ms, uint32_t n) { return hz | (ms << 12) | (n << 22); }; auto bytes = [](std::vector<uint32_t> v) { std::vector<uint8_t> o; for (uint32_t x : v) for (int i = 0; i < 4; i++) o.push_back((uint8_t)(x >> (8 * i))); return o; };
       write(UB, {0x39, 1, 7}); runTo(UB.g.t + 0.6 * S); bool ninth = false; for (auto& x : UB.g.notes) if (x.d[0] == 0x22 && x.d[2] == 1 && x.d.size() == 16 && x.d[11] == 8) ninth = true; check("the ninth sound is reported", ninth);
