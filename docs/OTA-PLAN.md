@@ -10,8 +10,21 @@ to the old version by itself if it does not start properly.
 Wi-Fi would be faster, but the phone has to join the gate's own network, which on iPhone means extra
 prompts and losing internet at the field.
 
+## Before the 60 boards ship
+A v3 board has no USB port. Without this, a fix means opening the case and using a serial adapter on PROG1, 60 times.
+
+**The gate's half has to be in the firmware they ship with** (groundwork and gate, steps 1 to 8), and it has to be
+proved on a bench gate (steps 12 and 13). A gate without it can never get it over the air.
+**The app's half can come later** (steps 9 to 11), because the app updates through the App Store. A plain test tool
+is enough to prove the gate's half.
+
+The memory layout and the bootloader cannot be changed over the air, so they must be right on day one. Both are:
+every g2 build sets the layout, and the installed toolchain's bootloader has rollback on. The signing key must be
+built in on day one too. It can be replaced later, but only by an update signed with the old one.
+
 ## What already helps
-- g2 firmware uses the Minimal SPIFFS layout: two 1.9 MB halves. b3 is 1.24 MB, so it fits with room.
+- The toolchain's own Update library (3.3.7) can check a signature, so that part need not be written from scratch.
+- g2 firmware uses the Minimal SPIFFS layout: two 1.9 MB halves. b15 is 1.25 MB, 63% of one, so it fits with room.
 - Settings live in a separate area that an update does not touch.
 - The installed ESP32 toolchain (3.3.7) has automatic rollback switched on.
 
@@ -30,7 +43,7 @@ prompts and losing internet at the field.
 ### A. Groundwork
 1. Agree the update messages and add them to `BLE-CONTRACT.md`: begin (version, board type, size,
    checksum, signature), data block with its position, finish, cancel, and a progress reply. Data goes
-   through a new characteristic, because the current one takes 32 bytes at a time.
+   through a new characteristic, because the current one takes 64 bytes at a time (32 before b15).
 2. Add a "can be updated" capability bit, so the app offers it only to gates that support it.
 3. Create the signing key. The private half stays off the repo, with a backup in a second place. The
    public half is built into the firmware.

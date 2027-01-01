@@ -45,7 +45,9 @@ import {
   buildFinishAt,
   buildTryBeep,
   buildStartSignal,
+  buildCarriedWhole,
   buildFullStart,
+  buildStartBeeps,
   buildCarried,
   buildPreview,
   type DistReading,
@@ -89,13 +91,14 @@ import {
   GI_LOW_BATT,
   GI_SA_ACTIVE,
   FW_MODE2,
+  FW_START_BEEPS,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
 import { GateBeeps } from './gateBeeps';
 import {
-  BEEP_EVENTS, EV_MARKS, EV_SET, PARAM_BEEP_BASE, beepCountOf, packSound, sameSound, type BeepSound,
+  BEEP_EVENTS, PARAM_BEEP_BASE, beepCountOf, packSound, sameSound, type BeepSound,
 } from './beepSettings';
-import { pickWait, type StartDelays } from './startPlan';
+import { pickWait, startSteps, type GoStyle, type StartDelays, type StartStep } from './startPlan';
 import { SENSOR_WAIT_MS, sensorMessage, slowGates, unprovenGates, waitForSensors } from './sensorGate';
 import { SessionWatch } from './sessionWatch';
 import { buildAnchor, gateUsToPhoneMs, type ClockAnchor, type PingSample } from './clockSync';
@@ -248,7 +251,7 @@ export type V2ContextValue = {
   signalState: SignalState;
   lastSignalRun: SignalRun | null;
   /** Starts the countdown: "on your marks", "set", go, all from the start gate. */
-  startSignal: (soundCompMs: number, delays: StartDelays) => void;
+  startSignal: (soundCompMs: number, style: GoStyle, delays: StartDelays) => void;
   /** Where the countdown is, for the words on screen. null when none is running. */
   signalCue: SignalCueView | null;
   /** When the last start failed because its beeps never came. */
@@ -333,7 +336,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
   const [lastSignalRun, setLastSignalRun] = useState<SignalRun | null>(null);
   const [signalCue, setSignalCue] = useState<SignalCueView | null>(null);
   const [signalFailedAt, setSignalFailedAt] = useState<number | null>(null);
-  const signalPlanRef = useRef<{ setMs: number; goMaxMs: number } | null>(null);
+  const signalPlanRef = useRef<StartStep[]>([]);
   const signalTimers = useRef<ReturnType<typeof setTimeout>[]>([]); // the older start's wait, and the copies
   const signalWatch = useRef<ReturnType<typeof setTimeout> | null>(null);
   const signalSeq = useRef(Math.floor(Math.random() * 256)); // random, so an app restart never repeats one
@@ -1064,14 +1067,16 @@ export function V2Provider({ children }: { children: ReactNode }) {
     [pushLog],
   );
   beepHeardNowRef.current = (cue) => {
-    const plan = signalPlanRef.current;
-    if (!plan) return;
+    const steps = signalPlanRef.current;
+    const at = steps.findIndex((s) => s.cue === cue);
+    const next = at < 0 ? undefined : steps[at + 1];
+    if (!next) return;
     // A sound can last 5 s (five beeps of a second), and the waits count from its end.
     const lengthMs = (event: number) => {
       const s = beepHeardRef.current[`${START_ID}:${event}`]?.sound ?? BEEP_EVENTS[event].def;
       return s.ms * s.count + 100 * (s.count - 1);
     };
-    const nextIn = cue === 'marks' ? lengthMs(EV_MARKS) + plan.setMs : lengthMs(EV_SET) + plan.goMaxMs;
+    const nextIn = lengthMs(steps[at].event) + next.wait.max;
     expectBeep(nextIn);
     setSignalCue((c) => ({ cue, nextAt: cue === 'marks' ? perfNow() + nextIn : null, full: c?.full ?? true }));
   };
@@ -1493,11 +1498,11 @@ export function V2Provider({ children }: { children: ReactNode }) {
 
   // ---- g2: start signal, beeps, buzzer setting ---------------------------
   const startSignal = useCallback(
-    (soundCompMs: number, delays: StartDelays) => {
+    (soundCompMs: number, style: GoStyle, delays: StartDelays) => {
       const tappedAt = perfNow();
-      const marksMs = pickWait(delays.marks);
-      const setMs = pickWait(delays.set);
       afterSensorsReady(() => {
+        const fw = hwRef.current[START_ID]?.fwVer ?? 0;
+        if (style === 'quick' && fw < FW_START_BEEPS) return; // the Timer does not offer it
         standDown();
         endCountdown(); // copies of a cancel still on their way would stop this one
         // The coach's wait began with the tap, not when the sensors were ready.
@@ -1505,13 +1510,28 @@ export function V2Provider({ children }: { children: ReactNode }) {
         const since = perfNow() - tappedAt;
         const left = (ms: number) => Math.max(0, Math.round(ms - (since > SENSOR_WAIT_MS + 100 ? 0 : since)));
         const { min: goMinMs, max: goMaxMs } = delays.go;
-        const full = (hwRef.current[START_ID]?.fwVer ?? 0) >= FW_MODE2;
-        signalPlanRef.current = { setMs, goMaxMs };
-        signalRef.current.arm(soundCompMs, goMinMs);
+        const full = fw >= FW_MODE2;
+        // Gates before fw_ver 6 pick only the last wait, so the app picks the others.
+        const marksMs = pickWait(delays.marks);
+        const setMs = pickWait(delays.set);
+        signalSeq.current = (signalSeq.current + 1) & 0xff;
+        signalRef.current.arm(soundCompMs, goMinMs, style === 'quick');
         setSignalState(signalRef.current.state);
+        if (fw >= FW_START_BEEPS) {
+          const steps = startSteps(style, delays).map((s, i) =>
+            i ? s : { ...s, wait: { min: left(s.wait.min), max: left(s.wait.max) } },
+          );
+          signalPlanRef.current = steps;
+          const list = steps.map((s) => ({ sound: s.event, minMs: s.wait.min, maxMs: s.wait.max }));
+          sendThrice(buildCarriedWhole(buildStartBeeps(START_ID, list, signalSeq.current)));
+          setSignalCue({ cue: 'none', nextAt: perfNow() + steps[0].wait.max, full });
+          expectBeep(steps[0].wait.max);
+          pushLog(`start: ${steps.map((s) => `${s.cue} ${s.wait.min}-${s.wait.max}`).join(', ')} ms`);
+          return;
+        }
+        signalPlanRef.current = startSteps(style, { ...delays, set: { min: setMs, max: setMs } });
         if (full) {
           const wait = left(marksMs);
-          signalSeq.current = (signalSeq.current + 1) & 0xff;
           sendThrice(buildCarried(buildFullStart(START_ID, { marksMs: wait, setMs, goMinMs, goMaxMs }, signalSeq.current)));
           setSignalCue({ cue: 'none', nextAt: perfNow() + wait, full });
           expectBeep(wait);

@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import { DEFAULT_DELAYS, parseDelays, type StartDelays } from '../ble/startPlan';
+import { DEFAULT_DELAYS, parseDelays, type StartDelays, type StartMode } from '../ble/startPlan';
 import { getSetting, setSetting } from '../db/database';
 
 type SettingsValue = {
@@ -28,16 +28,16 @@ type SettingsValue = {
   // (±X accuracy, clock-sync detail, raw split values, the Debug tab); the
   // underlying data is still measured and stored — this only gates display.
   devMode: boolean;
-  /** The Timer's mode: true = Mode 2, the GO beep, when the start gate can play it. Chosen on
-   *  the Timer, not in Settings. */
-  goStart: boolean;
+  /** What starts the clock on the Timer, when the start gate can do it. Chosen on the Timer,
+   *  not in Settings. */
+  startMode: StartMode;
   /** The waits before each of its beeps (src/ble/startPlan.ts). */
   startDelays: StartDelays;
   /** Metres from the buzzer to the athlete, for the sound-travel compensation
    *  (2.915 ms per metre). Default 2 m. */
   soundDistanceM: number;
   setDevMode: (on: boolean) => void;
-  setGoStart: (on: boolean) => void;
+  setStartMode: (m: StartMode) => void;
   setStartDelays: (d: StartDelays) => void;
   setSoundDistanceM: (m: number) => void;
 };
@@ -47,7 +47,7 @@ const SettingsContext = createContext<SettingsValue | null>(null);
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [devMode, setDev] = useState(false);
-  const [goStart, setGS] = useState(false);
+  const [startMode, setSM] = useState<StartMode>('mode1');
   const [startDelays, setSD] = useState<StartDelays>(DEFAULT_DELAYS);
   const [soundDistanceM, setDist] = useState(2);
 
@@ -55,7 +55,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         setDev((await getSetting('dev_mode')) === '1');
-        setGS((await getSetting('start_signal')) === '1');
+        const m = await getSetting('start_signal');
+        setSM(m === '1' ? 'mode2' : m === 'quick' ? 'quick' : 'mode1');
         setSD(parseDelays(await getSetting('start_delays'), await getSetting('marks_wait_ms')));
         const d = parseFloat((await getSetting('sound_distance_m')) ?? '');
         if (Number.isFinite(d)) setDist(Math.min(20, Math.max(0, d)));
@@ -72,14 +73,15 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     setSetting('dev_mode', on ? '1' : '0').catch(() => {});
   }, []);
 
-  const setGoStart = useCallback((on: boolean) => {
-    setGS(on);
-    setSetting('start_signal', on ? '1' : '0').catch(() => {});
+  const setStartMode = useCallback((m: StartMode) => {
+    setSM(m);
+    // '0' and '1' are from before quick start: an older app reads anything else as Mode 1.
+    setSetting('start_signal', m === 'mode2' ? '1' : m === 'quick' ? 'quick' : '0').catch(() => {});
   }, []);
 
   const setStartDelays = useCallback((d: StartDelays) => {
     setSD(d);
-    setSetting('start_delays', JSON.stringify({ set: d.set, go: d.go })).catch(() => {});
+    setSetting('start_delays', JSON.stringify({ set: d.set, go: d.go, quick: d.quick })).catch(() => {});
     setSetting('marks_wait_ms', String(d.marks.min)).catch(() => {});
   }, []);
 
@@ -94,11 +96,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       value={{
         ready,
         devMode,
-        goStart,
+        startMode,
         startDelays,
         soundDistanceM,
         setDevMode,
-        setGoStart,
+        setStartMode,
         setStartDelays,
         setSoundDistanceM,
       }}

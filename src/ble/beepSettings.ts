@@ -16,13 +16,14 @@ export const BEEP_EVENTS: readonly { label: string; def: BeepSound }[] = [
   { label: 'Run timed out', def: { hz: 2000, ms: 400, count: 1 } },
   { label: 'Battery low', def: { hz: 2000, ms: 150, count: 3 } },
   { label: 'Mode 2: “set”', def: { hz: 2000, ms: 100, count: 1 } },
-  { label: 'Mode 2: GO', def: { hz: 2000, ms: 800, count: 1 } },
+  { label: 'Mode 2 and Quick start: GO', def: { hz: 2000, ms: 800, count: 1 } },
   { label: 'Mode 2: “on your marks”', def: { hz: 2000, ms: 100, count: 1 } },
 ];
 export const EV_SET = 6;
+export const EV_GO = 7;
 export const EV_MARKS = 8;
 /** The order they are heard in, which is not the order they were added in. */
-export const BEEP_ORDER: readonly number[] = [0, 1, 2, 3, 4, 5, EV_MARKS, EV_SET, 7];
+export const BEEP_ORDER: readonly number[] = [0, 1, 2, 3, 4, 5, EV_MARKS, EV_SET, EV_GO];
 /** How many of them a gate knows. fw_ver 5 (FW_MODE2) brought the ninth. */
 export const beepCountOf = (fwVer: number | undefined): number => ((fwVer ?? 0) >= 5 ? BEEP_EVENTS.length : 8);
 

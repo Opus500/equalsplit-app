@@ -52,6 +52,7 @@ export enum V2Cmd {
   /** g2: "set ... go" with a random delay; the gate emits BUZZER_FIRED (flags
    *  bit0) at the go tone. */
   StartSignal = 0x3a,
+  StartBeeps = 0x3c,
   /** g2: live distance preview on (1) / off (0); the gate stops after 5 s unrefreshed
    *  and never runs it while anything is timing. */
   Preview = 0x3b,
@@ -113,6 +114,8 @@ export const BUZZER_FLAG_SET = 0x04;
 /** The g2 firmware version (gate-g2-b14) that plays "on your marks", reports its own button
  *  runs, and has a ninth sound. All caps2 bits were taken, so the version says it. */
 export const FW_MODE2 = 5;
+/** gate-g2-b15: takes a start as a list of beeps and waits (START_BEEPS). */
+export const FW_START_BEEPS = 6;
 
 /** GATE_RUN [6]. */
 export const GATE_RUN_B1_ARMED = 1;

@@ -46,7 +46,7 @@ import {
   exportClipToCameraRoll,
   shareClip,
 } from '../video/clips';
-import { runFlag } from '../runs/flags';
+import { goTag, runFlag } from '../runs/flags';
 import { effectiveRunDate, isBackdated } from '../runs/rundate';
 import { runShareLine, sessionShareText, shareText } from '../share';
 import {
@@ -346,7 +346,7 @@ export default function HistoryScreen({
             const startSrc = runStartSource(item.raw_json);
             const handStarted = startSrc === 'tap';
             // g2 start signal: timed from the gate's go beep, so it includes reaction.
-            const goStart = startSrc === 'buzzer' ? 'Mode 2' : startSrc === 'button' ? 'button 2' : null;
+            const goStart = goTag(item.raw_json);
             const open = expanded === item.id;
             return (
               <View>

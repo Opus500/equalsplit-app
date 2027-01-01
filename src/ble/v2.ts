@@ -344,6 +344,28 @@ export function buildCarried(command: Uint8Array): Uint8Array {
   return new Uint8Array([V2Cmd.SetParam, command[1], 0, 0xff, 0, ...command]);
 }
 
+/** START_BEEPS (fw_ver 6): the whole start, beep by beep, the last one GO. `sound` is one of the
+ *  gate's own. The gate also takes a sound given here (BLE-CONTRACT.md); nothing needs that yet. */
+export function buildStartBeeps(
+  target: number,
+  steps: readonly { sound: number; minMs: number; maxMs: number }[],
+  seq: number,
+): Uint8Array {
+  const u = (v: number) => [v & 0xff, (v >>> 8) & 0xff];
+  const body = steps.flatMap(({ sound, minMs, maxMs }, i) => {
+    const random = maxMs > minMs;
+    const what = (sound & 0x3f) | (random ? 0x40 : 0) | (i === steps.length - 1 ? 0x80 : 0);
+    return [what, ...u(minMs), ...(random ? u(maxMs) : [])];
+  });
+  return new Uint8Array([V2Cmd.StartBeeps, target & 0xff, seq & 0xff, steps.length, ...body]);
+}
+
+/** As buildCarried, in param 0x00FE, which every older build passes on whole. gate-g2-b14 drops
+ *  a command it does not know out of 0x00FF. An a3 gate passes on 32 bytes at most. */
+export function buildCarriedWhole(command: Uint8Array): Uint8Array {
+  return new Uint8Array([V2Cmd.SetParam, command[1], 0, 0xfe, 0, ...command]);
+}
+
 /** PREVIEW (0x3B, g2) — live distance preview on target gate(s). */
 export function buildPreview(target: number, on: boolean): Uint8Array {
   return new Uint8Array([V2Cmd.Preview, target & 0xff, on ? 1 : 0]);
@@ -680,8 +702,10 @@ export type SignalRun = {
   split1Ms: number | null;
   /** start gate -> finish gate, ms; null if no gate-1 break */
   split2Ms: number | null;
-  /** a gate was crossed between "set" and go */
+  /** a gate was crossed between "set" and go; quick start: gate 1, in the last 2 s before go */
   falseStart: boolean;
+  /** it was a quick start: one beep, no "set" */
+  quick: boolean;
   /** how long before go gate 1 was crossed, ms, when that crossing is the only one there is;
    *  then gate1Us is that crossing and totalMs is gate 1 to gate 2. Otherwise null. */
   earlyMs: number | null;
@@ -690,6 +714,9 @@ export type SignalRun = {
   synced: boolean;
   finishGateId: number;
 };
+
+/** Quick start has no "set". Gate 1 crossed this long before go, or less, is a false start. */
+export const QUICK_EARLY_MS = 2000;
 
 export type SignalState = 'idle' | 'waiting' | 'running';
 /** While waiting: what has been heard so far. */
@@ -704,6 +731,9 @@ export type SignalCue = 'none' | 'marks' | 'set';
  * asked for, and sorted by the gates' clock once go is known: before "set" it means nothing,
  * between "set" and go it is a false start, after go it is the run. Sorting by arrival would
  * be wrong, because a crossing and the go can reach the phone in either order.
+ *
+ * A QUICK START has no "set" to tell leaving early from walking to the line, so it looks at the
+ * last 2 s before go, and at gate 1 only.
  */
 export class StartSignalEngine {
   state: SignalState = 'idle';
@@ -715,6 +745,7 @@ export class StartSignalEngine {
   cue: SignalCue = 'none';
   private setUs: number | null = null;
   private goMinMs = 0;
+  private quick = false;
   private breaks: { gateId: number; us: number }[] = [];
 
   constructor(startGateId = 1, finishGateId = 2) {
@@ -723,10 +754,11 @@ export class StartSignalEngine {
   }
 
   /** goMinMs: the shortest wait from "set" to go, should the report of "set" be lost. */
-  arm(soundCompMs: number, goMinMs = 0): void {
+  arm(soundCompMs: number, goMinMs = 0, quick = false): void {
     this.reset();
     this.soundCompMs = Math.max(0, soundCompMs);
-    this.goMinMs = goMinMs;
+    this.goMinMs = quick ? QUICK_EARLY_MS : goMinMs;
+    this.quick = quick;
     this.state = 'waiting';
   }
 
@@ -780,7 +812,9 @@ export class StartSignalEngine {
     const end = inOrder.find((b) => b.gateId === this.finishGateId && sinceGo(b.us) >= 0);
     if (!end) return null;
     const setAt = this.setUs !== null ? sinceGo(this.setUs) : -this.goMinMs;
-    const early = inOrder.filter((b) => sinceGo(b.us) >= setAt && sinceGo(b.us) < 0);
+    const early = inOrder.filter(
+      (b) => sinceGo(b.us) >= setAt && sinceGo(b.us) < 0 && (!this.quick || b.gateId === this.startGateId),
+    );
     const g1 = inOrder.find((b) => b.gateId === this.startGateId && sinceGo(b.us) >= 0 && sinceGo(b.us) <= sinceGo(end.us));
     const left = g1 ? undefined : early.filter((b) => b.gateId === this.startGateId).pop();
     const ms = (from: number, to: number) => Math.max(0, Math.round(sdiff32(to, from) / 1000));
@@ -794,6 +828,7 @@ export class StartSignalEngine {
       split1Ms: g1 ? ms(heardUs, g1.us) : null,
       split2Ms: first ? ms(first.us, end.us) : null,
       falseStart: early.length > 0,
+      quick: this.quick,
       earlyMs: left ? ms(left.us, this.goUs) : null,
       totalMs: left ? ms(left.us, end.us) : ms(heardUs, end.us),
       synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(this.finishGateId) ?? false),

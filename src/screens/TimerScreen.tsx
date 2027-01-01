@@ -13,9 +13,9 @@
 // left as a fallback — a fallback that cannot work is a way to gate the working
 // screen wrongly, and that is exactly what happened.
 //
-// TWO WAYS TO START (StartChoice). Mode 1: the clock starts at a crossing. Mode 2: the start
+// THREE WAYS TO START (StartChoice). Mode 1: the clock starts at a crossing. Mode 2: the start
 // gate plays "on your marks", "set" and GO, and the clock starts at GO in the gates' own
-// clock. A run started by letting go of the gate's button 2 is timed the same way, and is saved
+// clock. Quick start: the same with GO alone. A run started by letting go of the gate's button 2 is timed the same way, and is saved
 // here too, for the athlete and drill on this screen.
 //
 // Drives off the shared V2Provider session (auto discover/assign/sync/offset),
@@ -29,7 +29,8 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
 import { judgeSplit, type SignalRun, type StandaloneRun, type V2Run } from '../ble/v2';
-import { CAP2_START_SIGNAL, FW_MODE2, SOUND_MS_PER_M } from '../ble/v2constants';
+import type { GoStyle } from '../ble/startPlan';
+import { CAP2_START_SIGNAL, FW_MODE2, FW_START_BEEPS, SOUND_MS_PER_M } from '../ble/v2constants';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
@@ -87,18 +88,24 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
    *  was not written must not be silent because the trace is. The same split,
    *  and the same words, as Modes. */
   const [note, setNote] = useState<string | null>(null);
-  const { devMode, goStart, startDelays, soundDistanceM } = useSettings();
+  const { devMode, startMode, startDelays, soundDistanceM } = useSettings();
   // GO BEEP: only when chosen AND the start gate says it can (v3 board on g2 firmware).
   // Otherwise this screen is exactly the plain Timer.
   const canBeep = (id: number) => ((v2.hw[id]?.caps2 ?? 0) & CAP2_START_SIGNAL) !== 0;
-  const signalMode = goStart && canBeep(1);
+  const startFw = v2.hw[1]?.fwVer ?? 0;
+  const canQuick = canBeep(1) && startFw >= FW_START_BEEPS;
+  const goStyle: GoStyle | null =
+    startMode === 'mode2' && canBeep(1) ? 'mode2' : startMode === 'quick' && canQuick ? 'quick' : null;
+  const signalMode = goStyle !== null;
   // Not before the gates are set up: until then a missing buzzer only means "not heard yet".
   const noBeepReason =
     !v2.ready || canBeep(1)
       ? null
       : canBeep(2)
-        ? 'Mode 2 needs the gate with the buzzer at the start. Yours is at the finish.'
-        : 'Mode 2 needs a start gate with a buzzer.';
+        ? 'Mode 2 and Quick start need the gate with the buzzer at the start. Yours is at the finish.'
+        : 'Mode 2 and Quick start need a start gate with a buzzer.';
+  const noQuickReason =
+    noBeepReason ?? (canBeep(1) && !canQuick ? 'Quick start needs newer software on the start gate.' : null);
   const standaloneSavedRef = useRef<StandaloneRun | null>(null);
   const signalSavedRef = useRef<SignalRun | null>(null);
   const layout = useLayout();
@@ -280,7 +287,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     return () => clearInterval(id);
   }, [v2.signalState]);
 
-  // A Mode 2 run is an ordinary Timer run (mode 1, the drill it is tagged with) that says how it
+  // A Mode 2 or Quick start run is an ordinary Timer run (mode 1, the drill it is tagged with) that says how it
   // started. The total is GO to the finish gate, less the sound's travel time. Everything it was
   // worked out from is kept in raw_json.
   //
@@ -310,6 +317,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
       raw: {
         engine: 'start-signal',
         startSource: 'buzzer',
+        startStyle: run.quick ? 'quick' : 'full',
         timeSource: 'gate',
         falseStart: run.falseStart,
         earlyMs: run.earlyMs,
@@ -421,9 +429,9 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     setLiveMs(0); // clear the live counter's last frame — no ghost number while armed
     // The next rep is starting, so the previous run settles — kept, not deleted.
     pending.settleForNextRep();
-    if (signalMode) v2.startSignal(soundDistanceM * SOUND_MS_PER_M, startDelays);
+    if (goStyle) v2.startSignal(soundDistanceM * SOUND_MS_PER_M, goStyle, startDelays);
     else v2.arm();
-  }, [v2, pending, signalMode, soundDistanceM, startDelays]);
+  }, [v2, pending, goStyle, soundDistanceM, startDelays]);
 
   // Cancel lands on idle with no result, where the timer falls back to liveMs —
   // zero it too, or a cancelled run leaves the same stale frame on screen.
@@ -448,9 +456,9 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
       <UpNextStrip />
 
       <StartChoice
-        available={canBeep(1)}
         reason={noBeepReason}
-        olderGate={canBeep(1) && (v2.hw[1]?.fwVer ?? 0) < FW_MODE2}
+        quickReason={noQuickReason}
+        olderGate={canBeep(1) && startFw < FW_MODE2}
         locked={armed || isRunning}
         hideWaits={short && (armed || isRunning || !!result)}
       />
@@ -492,9 +500,11 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
                 ? 'Set'
                 : cue?.cue === 'marks'
                   ? 'On your marks'
-                  : cue?.full && startDelays.marks.max === 0
-                    ? 'Starting…'
-                    : `${cue?.full === false ? 'Set' : 'On your marks'} in ${Math.max(1, Math.ceil(((countingTo ?? clock) - clock) / 1000))}`}
+                  : goStyle === 'quick'
+                    ? 'Wait for GO'
+                    : cue?.full && startDelays.marks.max === 0
+                      ? 'Starting…'
+                      : `${cue?.full === false ? 'Set' : 'On your marks'} in ${Math.max(1, Math.ceil(((countingTo ?? clock) - clock) / 1000))}`}
           </Text>
         ) : (
           <Text style={styles.phase}>Armed — run through the start gate</Text>

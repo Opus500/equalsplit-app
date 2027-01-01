@@ -1004,19 +1004,21 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
 
   const timerC = code(join(SRC, 'screens', 'TimerScreen.tsx'));
   truthy('the Timer uses the GO beep only when the start gate reports it',
-    /const signalMode = goStart && canBeep\(1\);/.test(timerC) && /caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0/.test(timerC));
+    /startMode === 'mode2' && canBeep\(1\) \? 'mode2' : startMode === 'quick' && canQuick \? 'quick' : null;/.test(timerC) && /const canQuick = canBeep\(1\) && startFw >= FW_START_BEEPS;/.test(timerC) && /caps2 \?\? 0\) & CAP2_START_SIGNAL\) !== 0/.test(timerC));
   {
     const sc = code(join(SRC, 'components', 'StartChoice.tsx'));
     truthy('the Timer shows the choice', /<StartChoice\s/.test(timerC));
-    truthy('both ways to start are buttons', /label="Mode 1"[^>]*onPress=\{\(\) => setGoStart\(false\)\}/.test(sc) && /label="Mode 2"[^>]*onPress=\{\(\) => setGoStart\(true\)\}/.test(sc));
-    truthy('Mode 2 is dimmed, with the reason on screen', /label="Mode 2"[^>]*disabled=\{locked \|\| !!reason\}/.test(sc) && /\{reason \? <Text/.test(sc));
-    truthy('the waits open from it', /onPress=\{\(\) => setOpen\(true\)\}[\s\S]{0,300}accessibilityLabel="Mode 2 settings"[\s\S]{0,200}Settings</.test(sc) && /<SheetHost visible=\{open\}[\s\S]{0,160}<WaitSheet/.test(sc));
-    truthy('the wait before the first beep is a slider on the Timer, and is saved', /<WaitSlider[\s\S]{0,260}onCommit=\{\(ms\) => setStartDelays\(\{ \.\.\.startDelays, marks: \{ min: ms, max: ms \} \}\)\}/.test(sc));
+    for (const [l, m] of [['Mode 1', 'mode1'], ['Mode 2', 'mode2'], ['Quick start', 'quick']]) truthy(`${l} is a button`, new RegExp(`label="${l}"[^\\n]*onPress=\\{\\(\\) => setStartMode\\('${m}'\\)\\}`).test(sc));
+    truthy('Quick start is dimmed on an older gate, with the reason on screen', /label="Quick start"[^\n]*disabled=\{locked \|\| !!quickReason\}/.test(sc) && /const why = reason \?\? quickReason;/.test(sc) && /newer software/.test(timerC));
+    truthy('its wait is Fixed or Random in the sheet, and remembered', /quick: \[\{ key: 'quick', label: 'Wait before GO' \}\]/.test(sc) && /quick: d\.quick/.test(code(join(SRC, 'settings', 'SettingsProvider.tsx'))));
+    truthy('Mode 2 is dimmed, with the reason on screen', /label="Mode 2"[^\n]*disabled=\{locked \|\| !!reason\}/.test(sc) && /\{why \? <Text/.test(sc));
+    truthy('the waits open from it', /onPress=\{\(\) => setOpen\(true\)\}[\s\S]{0,300}'Quick start settings' : 'Mode 2 settings'[\s\S]{0,200}Settings</.test(sc) && /<SheetHost visible=\{open\}[\s\S]{0,160}<WaitSheet/.test(sc));
+    truthy('the wait before the first beep is a slider on the Timer, and is saved', /<WaitSlider[\s\S]{0,300}onCommit=\{\(ms\) => setStartDelays\(\{ \.\.\.startDelays, \[first\]: \{ min: ms, max: ms \} \}\)\}/.test(sc));
     const sp = code(join(SRC, 'settings', 'SettingsProvider.tsx'));
     truthy('under a key of its own, read back at launch', /setSetting\('marks_wait_ms', String\(d\.marks\.min\)\)/.test(sp) && /getSetting\('marks_wait_ms'\)/.test(sp));
     truthy('the slider can be dragged, and worked with VoiceOver', /onPanResponderRelease/.test(code(join(SRC, 'components', 'WaitSlider.tsx'))) && /onAccessibilityAction/.test(code(join(SRC, 'components', 'WaitSlider.tsx'))));
     truthy('the distance is behind Advanced, which opens', /onPress=\{\(\) => setAdvanced\(\(a\) => !a\)\}/.test(sc) && /\{advanced \? \([\s\S]{0,500}setSoundDistanceM/.test(sc));
-    truthy('the sheet has the other two waits, the distance and a reset', /WAITS\.map\(\(\{ key, label \}\)/.test(sc) && /setSoundDistanceM\(soundDistanceM [+-] 0\.5\)/.test(sc) && /setStartDelays\(\{ \.\.\.DEFAULT_DELAYS, marks: startDelays\.marks \}\)/.test(sc));
+    truthy('the sheet has the other two waits, the distance and a reset', /WAITS\[style\]\.map\(\(\{ key, label \}\)/.test(sc) && /setSoundDistanceM\(soundDistanceM [+-] 0\.5\)/.test(sc) && /\[key, DEFAULT_DELAYS\[key\]\]/.test(sc));
     truthy('its buttons are 48pt', /step: \{ minWidth: 48, minHeight: 48/.test(sc) && /seg: \{ minHeight: 48/.test(sc));
     truthy('Cancel shows from the tap to the finish', /const armed = [^;]*sigWaiting \|\| sigPending;/.test(timerC) && /!armed && !isRunning[\s\S]{0,900}label="Cancel" onPress=\{doCancel\}/.test(timerC) && /sigPending\) v2\.cancelSignal\(\)/.test(timerC));
     truthy('a start gate that stays silent is reported', /did not beep/.test(timerC) && /v2\.signalFailedAt/.test(timerC));
@@ -1048,7 +1050,7 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
   truthy('a start-signal run is saved as mode 1, through the same save as any other',
     /mode: 1,/.test(timerSave) && (timerSave.match(/saveRun\(\{/g) || []).length === 1);
   truthy('marked buzzer start', /startSource: 'buzzer'/.test(timerSave));
-  truthy('and History shows the tag', /startSrc === 'buzzer' \? 'Mode 2' : startSrc === 'button' \? 'button 2'/.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
+  truthy('and History shows the tag', /const goStart = goTag\(item\.raw_json\);/.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
 
   // Firmware invariants, read from gate-g2.ino.
   const fwPath = join(ROOT, 'firmware', 'gate-g2', 'gate-g2.ino');

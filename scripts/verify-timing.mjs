@@ -168,6 +168,27 @@ for (const s of STARTS) {
   check('older gate: from the moment it is asked for "set", however long ago that was', [o.falseStart, o.earlyMs, o.totalMs], [true, 11000, 16000]);
 }
 {
+  // Quick start: GO alone. Seconds from go. Gate 1 in the last 2 s before it is a false start.
+  const quick = (base, ...steps) => {
+    const e = new V.StartSignalEngine(1, 2);
+    e.setSynced(1, true); e.setSynced(2, true); e.arm(0, 500, true);
+    let r = null;
+    for (const [s, gate] of steps) {
+      const micros = (base + Math.round(s * 1e6) + WRAP) % WRAP;
+      r = e.ingest(gate ? beam(gate, micros) : { kind: 'buzzer', gateId: 1, micros, flags: 0x11 }) ?? r;
+    }
+    return r && [r.falseStart, r.totalMs, r.split1Ms, r.split2Ms, r.earlyMs, r.quick];
+  };
+  for (const s of STARTS) {
+    check(`from ${s}: a quick start`, quick(s, [0], [0.6, 1], [5, 2]), [false, 5000, 600, 4400, null, true]);
+    check('  walking to the line, more than 2 s before GO', quick(s, [-2.1, 1], [0], [0.6, 1], [5, 2]), [false, 5000, 600, 4400, null, true]);
+    check('  gate 1 in the last 2 s, then again: likely false start, timed from GO', quick(s, [-1.9, 1], [0], [0.6, 1], [5, 2]), [true, 5000, 600, 4400, null, true]);
+    check('  gate 1 only before GO: gate 1 to gate 2, and how early', quick(s, [-0.5, 1], [0], [3.5, 2]), [true, 4000, null, 4000, 500, true]);
+    check('  the same, heard about after GO', quick(s, [0], [-0.5, 1], [3.5, 2]), [true, 4000, null, 4000, 500, true]);
+    check('  someone at the finish gate before GO is not a false start', quick(s, [-1, 2], [0], [0.6, 1], [5, 2]), [false, 5000, 600, 4400, null, true]);
+  }
+}
+{
   // The bytes, against what gate-g2-b14 reads (firmware/host-test, mode2-start).
   const f = V.buildFullStart(1, { marksMs: 3000, setMs: 2000, goMinMs: 1500, goMaxMs: 1501 }, 7);
   check('START_SIGNAL, whole', [...f], [0x3a, 1, 0xdc, 5, 0xdd, 5, 0xb8, 0x0b, 0xd0, 7, 7]);
@@ -178,17 +199,27 @@ for (const s of STARTS) {
 {
   const P = await import('../src/ble/startPlan.ts');
   const D = P.DEFAULT_DELAYS;
-  check('the waits Louis asked for', D, { marks: { min: 0, max: 0 }, set: { min: 5000, max: 5000 }, go: { min: 1500, max: 3000 } });
+  // START_BEEPS, against what gate-g2-b15 reads (firmware/host-test, mode2-beeps).
+  const list = (style, d) => V.buildStartBeeps(1, P.startSteps(style, d).map((s) => ({ sound: s.event, minMs: s.wait.min, maxMs: s.wait.max })), 9);
+  check('quick start, random 2 to 4 s', [...list('quick', D)], [0x3c, 1, 9, 1, 7 | 0x40 | 0x80, 0xd0, 7, 0xa0, 0x0f]);
+  check('quick start, fixed', [...list('quick', { ...D, quick: { min: 3000, max: 3000 } })], [0x3c, 1, 9, 1, 7 | 0x80, 0xb8, 0x0b]);
+  check('Mode 2 as a list: marks, set, GO', [...list('mode2', D)], [0x3c, 1, 9, 3, 8, 0, 0, 6, 0x88, 0x13, 7 | 0x40 | 0x80, 0xdc, 5, 0xb8, 0x0b]);
+  const r = { min: 1000, max: 2000 };
+  const whole = V.buildCarriedWhole(list('mode2', { marks: r, set: r, go: r, quick: r }));
+  check('carried in param 0x00FE, and all random still fits an a3 gate', [[...whole.slice(0, 6)], whole.length], [[0x36, 1, 0, 0xfe, 0, 0x3c], 24]);
+  const { goTag } = await import('../src/runs/flags.ts');
+  check('how a run was started, in words', [{ startSource: 'buzzer', startStyle: 'quick' }, { startSource: 'buzzer', startStyle: 'full' }, { startSource: 'buzzer' }, { startSource: 'button' }, { startSource: 'gate' }].map((x) => goTag(JSON.stringify(x))), ['Quick start', 'Mode 2', 'Mode 2', 'button 2', null]);
+  check('the waits Louis asked for', D, { marks: { min: 0, max: 0 }, set: { min: 5000, max: 5000 }, go: { min: 1500, max: 3000 }, quick: { min: 2000, max: 4000 } });
   check('nothing saved, rubbish, or out of range: the defaults', [null, '{', '{"marks":{"min":-1,"max":5},"go":{"min":5000,"max":2000},"set":{"min":1,"max":1}}'].map((j) => P.parseDelays(j)), [D, D, D]);
   check('the first wait has its own key', ['7000', '0', null, 'x', '-1', '99000'].map((m) => P.parseDelays(null, m).marks.min), [7000, 0, 0, 0, 0, 0]);
-  check('an old 10 s first wait, saved with the others, is not kept', P.parseDelays('{"marks":{"min":10000,"max":10000},"set":{"min":2000,"max":2000},"go":{"min":2000,"max":2000}}'), { marks: { min: 0, max: 0 }, set: { min: 2000, max: 2000 }, go: { min: 2000, max: 2000 } });
-  const mine = { marks: { min: 0, max: 0 }, set: { min: 2000, max: 8000 }, go: { min: 2000, max: 2000 } };
+  check('an old 10 s first wait, saved with the others, is not kept', P.parseDelays('{"marks":{"min":10000,"max":10000},"set":{"min":2000,"max":2000},"go":{"min":2000,"max":2000}}'), { marks: { min: 0, max: 0 }, set: { min: 2000, max: 2000 }, go: { min: 2000, max: 2000 }, quick: D.quick });
+  const mine = { marks: { min: 0, max: 0 }, set: { min: 2000, max: 8000 }, go: { min: 2000, max: 2000 }, quick: { min: 5000, max: 5000 } };
   check('saved waits come back', P.parseDelays(JSON.stringify(mine)), mine);
   check('the ends of a range push each other, never cross', [P.moveWait(D.go, 'min', 4000, 'go'), P.moveWait(D.go, 'max', 1000, 'go')], [{ min: 4000, max: 4000 }, { min: 1000, max: 1000 }]);
   check('limits hold: set to go is never 0, which would be a cancel', [P.moveWait(D.go, 'both', 0, 'go').min, P.moveWait(D.marks, 'both', 1e9, 'marks').max, P.moveWait(D.marks, 'both', -1, 'marks').min], [500, 30000, 0]);
   check('every wait fits the gate\'s 16 bits', Object.values(P.WAIT_LIMITS).every((l) => l.max <= 65535), true);
   let bad = 0;
-  for (const key of ['marks', 'set', 'go']) for (let v = P.WAIT_LIMITS[key].min; v <= P.WAIT_LIMITS[key].max; v += P.WAIT_LIMITS[key].step) {
+  for (const key of ['marks', 'set', 'go', 'quick']) for (let v = P.WAIT_LIMITS[key].min; v <= P.WAIT_LIMITS[key].max; v += P.WAIT_LIMITS[key].step) {
     const r = P.setRandom({ min: v, max: v }, true, key);
     if (!(r.min < r.max) || r.min < P.WAIT_LIMITS[key].min || r.max > P.WAIT_LIMITS[key].max) bad++;
     const f = P.setRandom(r, false, key); if (f.min !== f.max) bad++;

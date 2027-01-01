@@ -1,17 +1,17 @@
-// "Mode 1 | Mode 2" on the Timer, and the Mode 2 settings.
+// "Mode 1 | Mode 2 | Quick start" on the Timer, and the settings of the last two.
 //
 // Mode 1: the clock starts at the first gate. Mode 2: the start gate beeps and the clock starts
-// at GO. The wait before the first beep is on the Timer, because it changes from run to run; the
-// rest is in the sheet.
+// at GO. Quick start: GO is the only beep. The wait before the first beep is on the Timer,
+// because it changes from run to run; the rest is in the sheet.
 //
-// Mode 2 needs a buzzer on the START gate. Without one it stays visible but dimmed, with the
+// Both need a buzzer on the START gate. Without one it stays visible but dimmed, with the
 // reason, so a coach who has read about it can see why it is not there for this pair.
 
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
-  DEFAULT_DELAYS, WAIT_LIMITS, moveWait, seconds, setRandom, type Wait, type WaitKey,
+  DEFAULT_DELAYS, WAIT_LIMITS, moveWait, seconds, setRandom, type GoStyle, type Wait, type WaitKey,
 } from '../ble/startPlan';
 import { SOUND_MS_PER_M } from '../ble/v2constants';
 import { useSettings } from '../settings/SettingsProvider';
@@ -19,22 +19,25 @@ import { INK_BRIGHT, INTERACTIVE, INTERACTIVE_FILL, LINE, MUTED, SURFACE } from 
 import { SheetHost } from './SheetHost';
 import { WaitSlider } from './WaitSlider';
 
-const WAITS: readonly { key: WaitKey; label: string }[] = [
-  { key: 'set', label: 'From “on your marks” to “set”' },
-  { key: 'go', label: 'From “set” to GO' },
-];
+const WAITS: Record<GoStyle, readonly { key: WaitKey; label: string }[]> = {
+  mode2: [
+    { key: 'set', label: 'From “on your marks” to “set”' },
+    { key: 'go', label: 'From “set” to GO' },
+  ],
+  quick: [{ key: 'quick', label: 'Wait before GO' }],
+};
 
 export function StartChoice({
-  available,
   reason,
+  quickReason,
   olderGate,
   locked,
   hideWaits = false,
 }: {
-  /** The start gate can play it. */
-  available: boolean;
-  /** Why not, once that is known; null before any gate has answered. */
+  /** Why the start gate cannot play Mode 2, once that is known; null before any gate has answered. */
   reason: string | null;
+  /** The same for Quick start. */
+  quickReason: string | null;
   /** The start gate plays "set" and GO only. */
   olderGate: boolean;
   /** A run is armed or going. */
@@ -42,61 +45,80 @@ export function StartChoice({
   /** A small phone needs the line for the time. */
   hideWaits?: boolean;
 }) {
-  const { goStart, setGoStart, startDelays, setStartDelays } = useSettings();
+  const { startMode, setStartMode, startDelays, setStartDelays } = useSettings();
   const [open, setOpen] = useState(false);
   const [dragMs, setDragMs] = useState<number | null>(null);
-  const on = goStart && (available || !reason);
+  const style: GoStyle | null =
+    startMode === 'mode2' && !reason ? 'mode2' : startMode === 'quick' && !quickReason ? 'quick' : null;
+  const first: WaitKey = style === 'quick' ? 'quick' : 'marks';
+  const wait = startDelays[first];
+  const fixed = wait.min === wait.max;
+  const waitLabel = style === 'quick' ? 'Wait before GO' : 'Wait before “on your marks”';
+  const why = reason ?? quickReason;
+  const settings = (
+    <Pressable
+      onPress={() => setOpen(true)}
+      disabled={locked}
+      accessibilityRole="button"
+      accessibilityLabel={style === 'quick' ? 'Quick start settings' : 'Mode 2 settings'}
+      style={({ pressed }) => [styles.seg, pressed && styles.dim]}
+    >
+      <Text style={styles.segText}>Settings</Text>
+    </Pressable>
+  );
   return (
     <View style={styles.wrap}>
       <View style={styles.row}>
-        <Seg wide label="Mode 1" on={!on} disabled={locked} onPress={() => setGoStart(false)} />
-        <Seg wide label="Mode 2" on={on} disabled={locked || !!reason} onPress={() => setGoStart(true)} />
+        <Seg wide label="Mode 1" on={!style} disabled={locked} onPress={() => setStartMode('mode1')} />
+        <Seg wide label="Mode 2" on={style === 'mode2'} disabled={locked || !!reason} onPress={() => setStartMode('mode2')} />
+        <Seg wide label="Quick start" on={style === 'quick'} disabled={locked || !!quickReason} onPress={() => setStartMode('quick')} />
       </View>
       {hideWaits ? null : (
         <Text style={[styles.sub, styles.says]}>
-          {!on
+          {!style
             ? 'The clock starts as the athlete passes gate 1.'
-            : olderGate
-              ? 'Two beeps: set, GO. The clock starts at GO.'
-              : 'Three beeps: marks, set, GO. The clock starts at GO.'}
+            : style === 'quick'
+              ? 'One beep: GO. The clock starts at GO.'
+              : olderGate
+                ? 'Two beeps: set, GO. The clock starts at GO.'
+                : 'Three beeps: marks, set, GO. The clock starts at GO.'}
         </Text>
       )}
-      {reason ? <Text style={[styles.sub, styles.says]}>{reason}</Text> : null}
-      {on && !hideWaits ? (
+      {why ? <Text style={[styles.sub, styles.says]}>{why}</Text> : null}
+      {style && !hideWaits ? (
         <View style={[styles.wait, locked && styles.dim]}>
-          <View style={styles.waitHead}>
-            <Text style={styles.waitLabel}>Wait before “on your marks”</Text>
-            <Text style={styles.waitValue}>{seconds(dragMs ?? startDelays.marks.min)}</Text>
+          <View style={[styles.waitHead, !fixed && styles.waitAlone]}>
+            <Text style={styles.waitLabel}>{waitLabel}</Text>
+            <Text style={[styles.waitValue, styles.grow]}>
+              {fixed ? seconds(dragMs ?? wait.min) : `${wait.min / 1000} to ${seconds(wait.max)}`}
+            </Text>
+            {fixed ? null : settings}
           </View>
-          <View style={styles.waitRow}>
-            <WaitSlider
-              ms={startDelays.marks.min}
-              {...WAIT_LIMITS.marks}
-              label="Wait before “on your marks”"
-              disabled={locked}
-              onDrag={setDragMs}
-              onCommit={(ms) => setStartDelays({ ...startDelays, marks: { min: ms, max: ms } })}
-            />
-            <Pressable
-              onPress={() => setOpen(true)}
-              disabled={locked}
-              accessibilityRole="button"
-              accessibilityLabel="Mode 2 settings"
-              style={({ pressed }) => [styles.seg, pressed && styles.dim]}
-            >
-              <Text style={styles.segText}>Settings</Text>
-            </Pressable>
-          </View>
+          {/* A random wait has two ends, and they are set in the sheet. */}
+          {fixed ? (
+            <View style={styles.waitRow}>
+              <WaitSlider
+                key={first}
+                ms={wait.min}
+                {...WAIT_LIMITS[first]}
+                label={waitLabel}
+                disabled={locked}
+                onDrag={setDragMs}
+                onCommit={(ms) => setStartDelays({ ...startDelays, [first]: { min: ms, max: ms } })}
+              />
+              {settings}
+            </View>
+          ) : null}
         </View>
       ) : null}
       <SheetHost visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
-        <WaitSheet olderGate={olderGate} onClose={() => setOpen(false)} />
+        <WaitSheet style={style ?? 'mode2'} olderGate={olderGate} onClose={() => setOpen(false)} />
       </SheetHost>
     </View>
   );
 }
 
-function WaitSheet({ olderGate, onClose }: { olderGate: boolean; onClose: () => void }) {
+function WaitSheet({ style, olderGate, onClose }: { style: GoStyle; olderGate: boolean; onClose: () => void }) {
   const { startDelays, setStartDelays, soundDistanceM, setSoundDistanceM } = useSettings();
   const [advanced, setAdvanced] = useState(false);
   const [resets, setResets] = useState(0); // a reset row starts over, with its Fixed | Random
@@ -105,18 +127,20 @@ function WaitSheet({ olderGate, onClose }: { olderGate: boolean; onClose: () => 
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
       <View style={styles.card}>
         <View style={styles.head}>
-          <Text style={styles.title}>Mode 2 settings</Text>
+          <Text style={styles.title}>{style === 'quick' ? 'Quick start settings' : 'Mode 2 settings'}</Text>
           <Pressable onPress={onClose} accessibilityRole="button" style={styles.done}>
             <Text style={styles.link}>Done</Text>
           </Pressable>
         </View>
         <ScrollView>
           <Text style={styles.sub}>
-            {olderGate
+            {style === 'quick'
+              ? 'The start gate beeps once, a long beep for GO. Choose how long it waits after you press Start.'
+              : olderGate
               ? 'Your start gate has older software. It beeps for “set” and GO, but not for “on your marks”. Before “set” it waits for the time on the Timer plus the first time below.'
               : 'The start gate beeps three times: “on your marks”, “set”, then a long beep for GO. Choose how much time there is between them.'}
           </Text>
-          {WAITS.map(({ key, label }) => (
+          {WAITS[style].map(({ key, label }) => (
             <WaitRow
               key={`${key}${resets}`}
               waitKey={key}
@@ -127,13 +151,14 @@ function WaitSheet({ olderGate, onClose }: { olderGate: boolean; onClose: () => 
           ))}
           <Pressable
             onPress={() => {
-              setStartDelays({ ...DEFAULT_DELAYS, marks: startDelays.marks });
+              const back = WAITS[style].map(({ key }) => [key, DEFAULT_DELAYS[key]]);
+              setStartDelays({ ...startDelays, ...Object.fromEntries(back) });
               setResets((n) => n + 1);
             }}
             accessibilityRole="button"
             style={({ pressed }) => [styles.reset, pressed && styles.dim]}
           >
-            <Text style={styles.link}>Reset both times</Text>
+            <Text style={styles.link}>{style === 'quick' ? 'Reset this time' : 'Reset both times'}</Text>
           </Pressable>
           <Pressable
             onPress={() => setAdvanced((a) => !a)}
@@ -281,12 +306,13 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   grow: { flex: 1 },
   // 48pt: changed between reps, standing up.
-  seg: { minHeight: 48, paddingHorizontal: 14, borderRadius: 10, backgroundColor: LINE, alignItems: 'center', justifyContent: 'center' },
+  seg: { minHeight: 48, paddingHorizontal: 12, borderRadius: 10, backgroundColor: LINE, alignItems: 'center', justifyContent: 'center' },
   segOn: { backgroundColor: INTERACTIVE_FILL },
   segText: { color: INTERACTIVE, fontSize: 14, fontWeight: '600' },
   segTextOn: { color: INK_BRIGHT, fontWeight: '700' },
   wait: { paddingHorizontal: 12, paddingTop: 2 },
   waitHead: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
+  waitAlone: { alignItems: 'center' },
   waitLabel: { color: INK_BRIGHT, fontSize: 14 },
   waitValue: { color: INK_BRIGHT, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },

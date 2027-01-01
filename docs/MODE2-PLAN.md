@@ -4,6 +4,11 @@ Agreed 2026-12-31, and built the same day on `feature/ui-cleanup-mode2`: firmwar
 `gate-g2-b14-mode2` and the app. Tested in simulation only. Not yet tried on real gates; the
 bench tests are in section 2b of `GATE-V3-TEST.md`. Frames: `BLE-CONTRACT.md`.
 
+**Added in `gate-g2-b15-starts`: Quick start.** A third choice beside Mode 1 and Mode 2: press Start, wait, one GO
+beep. "Wait before GO" is fixed (1 to 30 s) or random, default random 2 to 4 s, and is remembered. Gate 1
+crossed in the last 2 s before GO is a likely false start; anything earlier is ignored. Personal bests are shared
+with Mode 2. From b15 the app sends the list of beeps and waits, so other starts need no new firmware.
+
 ## What the coach sees
 
 - On the Timer, a choice: **Mode 1 | Mode 2**, with a line under it saying what it does. Mode 1
