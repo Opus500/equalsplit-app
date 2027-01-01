@@ -25,10 +25,11 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b12-review (b11 + two run fixes)"
+#define FW_BUILD "gate-g2-b14-mode2 (b12 + three-beep start from the phone)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
+// b13 is the 8-set build on feature/v3-more-sets. b14 does not contain it.
 // PARTITIONS: Minimal SPIFFS (1.9 MB app x2 for a later OTA, 128 KB SPIFFS), from
 // partitions.csv beside this file - the core copies it over whatever the IDE menu
 // says. NVS (0x9000, 0x5000) and otadata (0xe000) sit at the SAME offsets as in the
@@ -65,12 +66,20 @@ uint8_t bootedSetNumber = 1;   // the set we actually came up on (STATUS caps bi
 static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); }
 
 // ===================== v2 wire constants (FROZEN, §5) =======================
-#define V2_FW_VER 4   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
+#define V2_FW_VER 5   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
+                      // 5: START_SIGNAL with "on your marks", GATE_RUN, a ninth sound.
 // Events 0x01-0x0F
 #define V2_BEAM_BREAK    0x01
 #define V2_BEAM_CLEAR    0x02
 #define V2_BUZZER_FIRED  0x03
 #define V2_BUTTON_PRESS  0x04
+#define V2_GATE_RUN      0x05    // g2: this gate's own run, [6] = one of GR_*. Any bridge relays it, a3 too
+#define GR_STOPPED 0             // cancelled or timed out. A finished run needs no message: its beams say it
+#define GR_B1_ARMED 1            // button 1: the next crossing starts it
+#define GR_B2_GO 2               // button 2 released; the stamp is the exact GO the display counts from
+#define BF_GO 0x01               // BUZZER_FIRED flags: which beep of the start signal this is
+#define BF_MARKS 0x02
+#define BF_SET 0x04
 // Link / discovery 0x20-0x2F
 #define V2_HEARTBEAT     0x20
 #define V2_TIME_SYNC     0x21
@@ -106,6 +115,10 @@ static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); 
 #define PID_OLED_DIM_S         0x000B   // seconds idle before the OLED dims, 0 = never
 #define PID_OLED_OFF_S         0x000C   // seconds idle before the OLED turns off, 0 = never
 #define PID_AUTO_OFF_MIN       0x000D   // minutes idle before deep sleep, 0 = never (default)
+// Not a setting: the rest of the frame, from [5], is a command to run. An a3 gate with the
+// phone drops commands it does not know but passes every SET_PARAM on whole, so this is how
+// START_SIGNAL gets through one. b14 on.
+#define PID_COMMAND            0x00FF
 // 0x0010 + event: one beep's pitch, length and count, packed (soundPack). 0 = its default.
 // Rev 3 only, and never while timing.
 #define PID_BEEP_BASE          0x0010
@@ -324,21 +337,25 @@ unsigned long battLowBeepMs = 0;
 struct BattShown { uint8_t pct; bool low; };   // what the display shows; pct 0xFF = nothing
 
 // ===================== g2: buzzer (rev 3) ==================================
-// Eight sounds. The app sets each one's pitch, length and count, and the gate keeps them.
+// Nine sounds. The app sets each one's pitch, length and count, and the gate keeps them.
 // Loudness (PWM duty out of 1023; 511 is half on, the loudest there is) and the gap between
 // beeps are fixed here. Every sound sets its own duty and pitch as it starts, so none can
 // carry over to the next. The passive buzzer is rated at 2000 Hz: loudest there, much
 // quieter away from it.
-enum BeepEvent { EV_POWERON, EV_ARMED, EV_B2GO, EV_FINISH, EV_TIMEOUT, EV_LOWBAT, EV_SET, EV_GO, EV_COUNT };
+enum BeepEvent { EV_POWERON, EV_ARMED, EV_B2GO, EV_FINISH, EV_TIMEOUT, EV_LOWBAT, EV_SET, EV_GO, EV_MARKS, EV_COUNT };
+const uint8_t EV_OLD_COUNT = 8;      // b8 to b12 know these. Stored apart, so an older build still reads its own
 struct Sound { uint16_t hz; uint16_t ms; uint8_t n; };
 const uint16_t LOUD  = 511;
+const uint16_t MID   = 256;                                             // "on your marks" and "set": a little under go
 const uint16_t QUIET = 102;                                             // 10%. Raise if too faint, lower if too loud
 const uint16_t BUZZER_HZ = 2000;
 const Sound EV_DEFAULT[EV_COUNT] = {
   {2000, 60, 1},  {2000, 80, 1},  {2000, 300, 1}, {2000, 120, 2},       // power-on, armed, B2 released, finish
-  {2000, 400, 1}, {2000, 150, 3}, {2000, 100, 1}, {2000, 300, 1} };     // timeout, low battery, "set", "go"
-const uint16_t EV_DUTY[EV_COUNT]  = { QUIET, QUIET, LOUD, QUIET, QUIET, QUIET, LOUD, LOUD };
-const uint16_t EV_GAP_MS[EV_COUNT] = { 100, 100, 100, 60, 100, 100, 100, 100 };
+  {2000, 400, 1}, {2000, 150, 3}, {2000, 100, 1}, {2000, 800, 1},       // timeout, low battery, "set", "go"
+  {2000, 100, 1} };                                                     // "on your marks"
+const Sound GO_BEFORE_B14 = {2000, 300, 1};
+const uint16_t EV_DUTY[EV_COUNT]  = { QUIET, QUIET, LOUD, QUIET, QUIET, QUIET, MID, LOUD, MID };
+const uint16_t EV_GAP_MS[EV_COUNT] = { 100, 100, 100, 60, 100, 100, 100, 100, 100 };
 const uint16_t SND_HZ_MIN = 1000, SND_HZ_MAX = 4000, SND_MS_MIN = 30, SND_MS_MAX = 1000;
 const uint8_t  SND_N_MAX = 5;
 Sound    evSound[EV_COUNT];
@@ -361,8 +378,12 @@ uint32_t saFinishUs = 0;           // finish instant of this gate's own run
 uint8_t  finTellLeft = 0; unsigned long finTellAtMs = 0;      // telling the partner, in three copies, starting
 const unsigned long FIN_TELL_DELAY_MS = 100, FIN_TELL_GAP_MS = 60;   // once the crossing's own messages are out
 // start signal
-bool     ssPending = false;        // between "set" and "go"
-unsigned long ssGoAtMs = 0;
+bool     ssPending = false;        // from START_SIGNAL to "go"
+uint8_t  ssNext = EV_GO;           // the beep that comes next: EV_MARKS, EV_SET or EV_GO
+unsigned long ssAtMs = 0;          // and when
+uint16_t ssSetAfterMs = 0, ssGoMinMs = 0, ssGoMaxMs = 0;
+uint8_t  ssSeq = 0; unsigned long ssSeqMs = 0; bool ssSeqValid = false;   // the app sends each start in copies
+bool     ssFromPhone = false;      // this gate's phone asked for one: if it leaves, call it off
 
 // ===================== g2: power, OLED, serial, loop stats ================
 unsigned long lastActivityMs = 0;  // buttons, state changes, phone, ARM
@@ -542,7 +563,9 @@ void finishBeepAt(unsigned long atMs);
 void finishBeepCancel();
 void finishBeepFromApp(unsigned long nowMs);
 void buzzService(unsigned long nowMs);
-void startSignalBegin(uint16_t minMs, uint16_t maxMs);
+void startSignalBegin(uint8_t first, uint16_t marksMs, uint16_t setMs, uint16_t minMs, uint16_t maxMs);
+void startSignalCancel();
+void startSignalPhoneLeft();
 void startSignalService(unsigned long nowMs);
 void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len);
 void gateInfoService(unsigned long nowMs);
@@ -824,7 +847,7 @@ void v2ServiceButtons(unsigned long nowMs) {
       saGo(SA_READY); saBtnLockMs = nowMs + SA_BTN_LOCK_MS;
     }
   }
-  if (b2 && saState == SA_READY && (nowMs - v2B2PressMs) >= SA_M2_HOLD_MIN_MS) {
+  if (b2 && saState == SA_READY && !ssPending && (nowMs - v2B2PressMs) >= SA_M2_HOLD_MIN_MS) {
     // saMirror stays set after an app run has been shown: this run is the gate's own, so it beeps
     if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_M2_HOLD); }   // held long enough: release to start
   }                                                    // (stray on channel → refuse, SETS-G1 §5)
@@ -1059,6 +1082,10 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
       if (fromBle) v2Rebroadcast(f, len);
       break;
     case V2_SET_PARAM:
+      if (len >= 9 && f[3] == PID_COMMAND && f[4] == 0) {
+        if (f[5] != V2_SET_PARAM) v2ExecCommand(&f[5], len - 5, fromBle);   // relays the inner one itself
+        break;
+      }
       v2DoSetParam(f, len);
       if (fromBle) v2Rebroadcast(f, len);
       break;
@@ -1076,7 +1103,7 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
         if (f[1] && !appArmed) finishBeepCancel();       // a new rep, not a refresh
         appArmed = (f[1] != 0);
         appArmRefreshMs = millis();
-        if (!appArmed && ssPending) { ssPending = false; buzzStop(); }   // disarm cancels a pending "go"
+        if (!appArmed) startSignalCancel();              // disarm calls off a pending "go"
         markActivity();
         lastInfoFlags = 0xFF;                            // announce now, not in 2 s
       }
@@ -1113,13 +1140,24 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
       }
       if (fromBle) v2Rebroadcast(f, len);
       break;
+    //   [2..3] min [4..5] max   "set" to go: the gate picks a random wait. max 0 = call it off
+    //   [6..7] to "on your marks" [8..9] from there to "set" [10] seq        (11 bytes, fw_ver 5)
+    // Six bytes (an older app): "set" at once, as before.
     case V2_START_SIGNAL:
       if (len >= 6) {
         uint8_t tgt = f[1];
         uint16_t mn = (uint16_t)(f[2] | (f[3] << 8)), mx = (uint16_t)(f[4] | (f[5] << 8));
+        if (fromBle) ssFromPhone = mx != 0;
         if (tgt == v2GateId || tgt == GATE_ID_ALL) {
-          if (mx == 0) { if (ssPending) { ssPending = false; buzzStop(); } }   // cancel
-          else startSignalBegin(mn, mx);
+          if (mx == 0) startSignalCancel();
+          else if (len < 11) startSignalBegin(EV_SET, 0, 0, mn, mx);
+          else {
+            // Copies of a start already taken. Remembered past a cancel, or a late copy would
+            // bring the start back.
+            bool copy = ssSeqValid && f[10] == ssSeq && ageMs(millis(), ssSeqMs) < 3000;
+            ssSeq = f[10]; ssSeqMs = millis(); ssSeqValid = true;
+            if (!copy) startSignalBegin(EV_MARKS, (uint16_t)(f[6] | (f[7] << 8)), (uint16_t)(f[8] | (f[9] << 8)), mn, mx);
+          }
         }
       }
       if (fromBle) v2Rebroadcast(f, len);
@@ -1298,6 +1336,12 @@ void saGo(SaState s) {
       finTellLeft = 3; finTellAtMs = millis() + FIN_TELL_DELAY_MS;
     }
     else if (s == SA_TIMEOUT && prev != SA_TIMEOUT) buzzPlay(EV_TIMEOUT, false);
+    // Tell the app what this gate is timing. A button press alone cannot: both buttons send
+    // the same one, and most presses clear a result or cancel.
+    bool was = prev == SA_ARMED || prev == SA_RUNNING || prev == SA_M2_RUN1 || prev == SA_M2_RUN2;
+    if (s == SA_ARMED) v2EmitLocalEvent(V2_GATE_RUN, sharedMicros(), GR_B1_ARMED);
+    else if (s == SA_M2_RUN1) v2EmitLocalEvent(V2_GATE_RUN, saGoUs, GR_B2_GO);
+    else if (was && s != SA_RUNNING && s != SA_M2_RUN2 && s != SA_RESULT) v2EmitLocalEvent(V2_GATE_RUN, sharedMicros(), GR_STOPPED);
   }
 }
 
@@ -1308,7 +1352,7 @@ void saOnB1(unsigned long nowMs) {
   switch (saState) {
     case SA_READY:                                             // arm Mode 1 (real) —
       // STARTING first: saService arms it once both sensors are at full speed
-      if (otherGateCount(nowMs) <= 1) { saMirror = false; saGo(SA_STARTING); }
+      if (otherGateCount(nowMs) <= 1 && !ssPending) { saMirror = false; saGo(SA_STARTING); }
       break;                          // >1 other = stray on channel → refuse (screen shows Ng!)
     case SA_STARTING:
     case SA_ARMED:   saGo(SA_READY); break;                    // cancel arm
@@ -1647,9 +1691,14 @@ void extParamsLoad() {
   soundsDefault();
   if (!prefs.begin("eqx", true)) return;
   if (hwRev >= 3) {                                // each one missing or out of range keeps its default
-    uint32_t v[EV_COUNT];
+    uint32_t v[EV_OLD_COUNT], marks;
     if (prefs.getBytesLength("snd") == sizeof(v) && prefs.getBytes("snd", v, sizeof(v)) == sizeof(v))
-      for (uint8_t i = 0; i < EV_COUNT; i++) soundUnpack(v[i], evSound[i]);
+      for (uint8_t i = 0; i < EV_OLD_COUNT; i++) soundUnpack(v[i], evSound[i]);
+    if (prefs.getBytesLength("snd2") == sizeof(marks) && prefs.getBytes("snd2", &marks, sizeof(marks)) == sizeof(marks))
+      soundUnpack(marks, evSound[EV_MARKS]);
+    // Saved before b14 (no snd2): every sound was stored, changed or not, so the old default go
+    // is there as if someone had picked it. Anything else they picked stays.
+    else if (soundPack(evSound[EV_GO]) == soundPack(GO_BEFORE_B14)) evSound[EV_GO] = EV_DEFAULT[EV_GO];
   }
   xp.buzzerEnable = prefs.getUChar("buz", 1) ? 1 : 0;
   xp.oledDimS     = prefs.getUShort("dim", 60);
@@ -1916,7 +1965,8 @@ void soundsSave() {
   uint32_t v[EV_COUNT];
   for (uint8_t i = 0; i < EV_COUNT; i++) v[i] = soundPack(evSound[i]);
   if (!prefs.begin("eqx", false)) return;
-  prefs.putBytes("snd", v, sizeof(v));
+  prefs.putBytes("snd", v, EV_OLD_COUNT * sizeof(v[0]));
+  prefs.putBytes("snd2", &v[EV_MARKS], sizeof(v[0]));
   prefs.end();
 }
 void finishBeepAt(unsigned long atMs) {
@@ -1965,32 +2015,53 @@ void buzzService(unsigned long nowMs) {
   }
 }
 
-// "set ... go": the set tone now, a random wait, then the go tone. BUZZER_FIRED is
-// stamped in the shared clock at the instant the go tone starts, with flags bit0 =
-// start signal, so the app can tell it from a plain BUZZER_FIRE. The app subtracts
-// the sound-travel compensation; the gate reports the moment the sound began.
-void startSignalBegin(uint16_t minMs, uint16_t maxMs) {
+// "On your marks", "set", go. Each wait counts from the end of the beep before it. Every beep
+// is reported as it starts (BUZZER_FIRED, flags = which one), so the app's words follow the
+// gate and never a timer of its own. The go is the timing reference: stamped in the shared
+// clock at the instant its tone starts. The app takes off the sound's travel time.
+void startSignalBegin(uint8_t first, uint16_t marksMs, uint16_t setMs, uint16_t minMs, uint16_t maxMs) {
   if (hwRev < 3) return;
-  if (maxMs < minMs) maxMs = minMs;
-  uint32_t span = (uint32_t)(maxMs - minMs) + 1;
   finishBeepCancel();
-  const Sound& set = evSound[EV_SET];
-  buzzStart(set, EV_DUTY[EV_SET], EV_GAP_MS[EV_SET], true);
-  uint32_t setMs = (uint32_t)set.ms * set.n + (uint32_t)EV_GAP_MS[EV_SET] * (set.n - 1);
-  ssGoAtMs = millis() + setMs + minMs + (esp_random() % span);
+  if (ssPending) buzzStop();                      // replaced by a new one
+  ssGoMinMs = minMs; ssGoMaxMs = maxMs < minMs ? minMs : maxMs;
+  ssSetAfterMs = setMs;
+  ssNext = first; ssAtMs = millis() + marksMs;
   ssPending = true;
   markActivity();
   lastInfoFlags = 0xFF;                           // partners: full rate now
+  startSignalService(millis());                   // "set" at once, for an older app
+}
+void startSignalCancel() {
+  if (!ssPending) return;
+  ssPending = false; buzzStop();
+  lastInfoFlags = 0xFF;
+}
+// The phone that asked for a start is gone, so nobody can call it off or time it. The start
+// gate may be the other one.
+void startSignalPhoneLeft() {
+  if (!ssFromPhone) return;
+  ssFromPhone = false;
+  startSignalCancel();
+  uint8_t f[7] = { V2_START_SIGNAL, GATE_ID_ALL, 0, 0, 0, 0, 0 };
+  esp_now_send(bcastMAC, f, sizeof(f));
+  rebSchedule(f, 2);
+}
+// How long a sound lasts, first beep to last.
+uint32_t soundLenMs(uint8_t ev) {
+  return (uint32_t)evSound[ev].ms * evSound[ev].n + (uint32_t)EV_GAP_MS[ev] * (evSound[ev].n - 1);
 }
 void startSignalService(unsigned long nowMs) {
   if (!ssPending) return;
-  if (!plOn) buzzTune(evSound[EV_GO].hz);         // in the silence, so the go itself has nothing to set up
-  if ((long)(nowMs - ssGoAtMs) < 0) return;
-  ssPending = false;
-  buzzStart(evSound[EV_GO], EV_DUTY[EV_GO], EV_GAP_MS[EV_GO], true);
-  uint32_t goUs = sharedMicros();
-  v2EmitLocalEvent(V2_BUZZER_FIRED, goUs, 0x01);  // flags bit0: start-signal go
-  lastInfoFlags = 0xFF;
+  uint8_t ev = ssNext;
+  if (!plOn) buzzTune(evSound[ev].hz);            // in the silence, so the beep itself has nothing to set up
+  if ((long)(nowMs - ssAtMs) < 0) return;
+  if (ev == EV_GO) ssPending = false;
+  buzzStart(evSound[ev], EV_DUTY[ev], EV_GAP_MS[ev], true);
+  uint32_t us = sharedMicros();
+  v2EmitLocalEvent(V2_BUZZER_FIRED, us, ev == EV_GO ? BF_GO : ev == EV_SET ? BF_SET : BF_MARKS);
+  if (ev == EV_MARKS) { ssNext = EV_SET; ssAtMs = nowMs + soundLenMs(ev) + ssSetAfterMs; }
+  else if (ev == EV_SET) { ssNext = EV_GO; ssAtMs = nowMs + soundLenMs(ev) + ssGoMinMs + esp_random() % ((uint32_t)(ssGoMaxMs - ssGoMinMs) + 1); }
+  else lastInfoFlags = 0xFF;
 }
 
 // ===================== g2: GATE_INFO (0x22) ================================
@@ -2018,6 +2089,8 @@ void notePeerInfo(const uint8_t* src, const uint8_t* f, uint8_t len) {
   if (i < 0) return;
   // The other gate has just started something new: its rep, not the last one, has the sound.
   if (f[8] & ~peerInfoFlags[i] & (GI_SA_ACTIVE | GI_APP_ARMED)) finishBeepCancel();
+  // The gate with the phone has lost it, during a start that came through it.
+  if (!ssFromPhone && (peerInfoFlags[i] & ~f[8] & GI_PHONE)) startSignalCancel();
   peerInfoFlags[i] = f[8]; peerInfoPct[i] = f[5]; peerInfoMs[i] = millis();
   peerInfoCaps[i] = f[4]; peerInfoFlags2[i] = len >= 11 ? f[10] : 0;
 }
@@ -2044,6 +2117,7 @@ void gateInfoService(unsigned long nowMs) {
   if (bleConnected != lastBleConnected) {
     lastBleConnected = bleConnected;
     appArmSeen = false; appArmed = false;
+    if (!bleConnected) startSignalPhoneLeft();
     markActivity();
   }
   if (appArmed && ageMs(nowMs, appArmRefreshMs) > APP_ARM_TTL_MS) appArmed = false;   // app killed

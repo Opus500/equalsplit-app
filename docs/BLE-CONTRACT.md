@@ -123,7 +123,7 @@ share the BLE channels during phase-in (§13).
 
 | Range | Class | Members |
 |---|---|---|
-| `0x01–0x0F` | **Events** (gate-emitted, broadcast + relayed) | `0x01 BEAM_BREAK`, `0x02 BEAM_CLEAR`, `0x03 BUZZER_FIRED`, `0x04 BUTTON_PRESS`, `0x05–0x0F` reserved |
+| `0x01–0x0F` | **Events** (gate-emitted, broadcast + relayed) | `0x01 BEAM_BREAK`, `0x02 BEAM_CLEAR`, `0x03 BUZZER_FIRED`, `0x04 BUTTON_PRESS`, `0x05 GATE_RUN` (g2 b14, §19), `0x06–0x0F` reserved |
 | `0x10–0x1F` | *(avoid — legacy v1 event types live here until cutover)* | — |
 | `0x20–0x2F` | **Link / discovery** | `0x20 HEARTBEAT`, `0x21 TIME_SYNC` (gate↔gate, firmware-internal payload), `0x22–0x2F` reserved |
 | `0x30–0x3F` | **Commands** (phone → gate; relayed gate → gate) | `0x30 ASSIGN_IDS`, `0x31 SET_THRESHOLD`, `0x32 BUZZER_FIRE`, `0x33 CLEAR_QUEUE`, `0x34 PING`, `0x35 GET_STATUS`, `0x36 SET_PARAM`, `0x37 RUN_HINT`, `0x38–0x3F` reserved |
@@ -609,7 +609,7 @@ g1 only wires reserved space (param `0x0009`, caps bits 4–7).
 
 ## 19. g2 additions (v3 board) — additive only
 
-Firmware `gate-g2` (`fw_ver` 4, `proto_ver` stays 2). **No existing frame changes layout or
+Firmware `gate-g2` (`fw_ver` 4, 5 from b14; `proto_ver` stays 2). **No existing frame changes layout or
 meaning.** Everything below is either a new type byte (ignored by a3 firmware's
 `default: break` and by the pre-g2 app parser, which returns null for unknown types) or bytes
 appended after a frame's frozen length (the app parser checks *minimum* lengths). Proven against
@@ -696,6 +696,23 @@ RESTORE_DEFAULTS leaves alone. See `BUG-AUDIT.md`.
 time master. A spare gate that has just started believes it is the master, and used to be able to answer.
 a4 is a3 plus the timing and reliability fixes (`GATE-G1-A4.md` on `fix/gate-g1-a4`). It still reports
 `fw_ver` 3.
+
+**gate-g2-b14-mode2: the whole start from the phone.** `fw_ver` **5**. That is how the app knows; all eight `caps2`
+bits are taken. Built on b12. It does not contain the 8-set build (b13).
+- `START_SIGNAL` (0x3A), 11 bytes: `[2..3] min [4..5] max` "set" to go, `[6..7]` ms to "on your marks", `[8..9]` ms
+  from there to "set", `[10] seq`. Each wait counts from the end of the beep before it; the gate picks the last one.
+  The app sends three copies; the same `seq` within 3 s is a copy. 6 bytes still means "set" at once. `max` 0 cancels.
+- `SET_PARAM` with param `0x00FF`: the bytes from `[5]` are a command to run. An a3 gate holding the phone drops
+  commands it does not know but relays any `SET_PARAM` whole, so the app always sends `START_SIGNAL` this way.
+- `BUZZER_FIRED` flags: bit0 go (as before), bit1 "on your marks", bit2 "set". Sent as each beep starts.
+- `GATE_RUN` (0x05), a 7-byte event: this gate's own run. `[6]` 1 = button 1 has armed, 2 = button 2 released, with
+  `micros` = the exact go its display counts from, 0 = cancelled or timed out. Nothing for a finished run (the beams
+  say it) or for a run the phone armed. `BUTTON_PRESS` is unchanged and still the same for both buttons.
+- The countdown stops if the phone that asked for it disconnects. Through an a3 gate it cannot: a3 does not say so.
+  The buttons start nothing during a countdown.
+- A ninth sound: event 8, "on your marks", `SET_PARAM 0x0018`, `BEEP 24`, stored in NVS `eqx`/`snd2`. `snd` keeps
+  the first eight, so an older build still reads its own. "On your marks" and "set" are 25% duty; go is 50% and its
+  default is now 800 ms (was 300). A go saved before b14 as 300 ms / 2000 Hz / 1 is taken as the old default.
 
 **gate-g2-b8-beepset: the finish beep on both gates, and sounds set from the app.** Rev 3 only; capability `caps2` bit7
 `BEEP_CONFIG`. A rev 2 board sends the same 11-byte `GATE_INFO` as before and ignores all of this.

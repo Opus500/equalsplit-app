@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
 #ifdef G1
   if (s == "list") { puts("standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 cmd-burst luna-reset frames gate-times settings wire"); return 0; }
 #else
-  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal"); return 0; }
+  if (s == "list") { puts("stamps arm autooff b1-start b1-slow b1-partner-slow b1-race b1-sensor-dies ready-flags oled-timers oled-settings standalone armed-busy clock-1 clock-2 clock-3 clock-4 clock-loss-5 clock-6 clock-7 clock-late-8 master-reboot-1 master-reboot-2 master-reboot-3 master-reboot-4 third-gate-1 third-gate-2 third-gate-3 third-gate-4 wake-button cmd-burst ps-echo-lost ps-off-echo-lost ps-off-missed luna-reset frames gate-times wake settings test-pass test-battery battery-curve battery-low battery-run beeps-b2-after-app off-mid-run-1 off-mid-run-2 off-mid-run-3 off-mid-run-4 test-luna test-parts tones beeps-b1 beeps-b2 beeps-cancel beeps-app beeps-off beeps-rev2 beeps-set beeps-signal mode2-start mode2-cancel mode2-leave mode2-random mode2-sounds gate-run"); return 0; }
 #endif
   printf("[%s]\n", s.c_str());
   // long scenarios step more coarsely: a 120 us pass instead of 40 us
@@ -445,7 +445,7 @@ int main(int argc, char** argv) {
     double go = UA.g.t; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 4 * S); check("the run was timed", A::saState == A::SA_RESULT);
     tapB1(UA); runTo(UA.g.t + 1 * S); UA.g.pin[4] = 0; runTo(UA.g.t + 0.6 * S); UA.g.pin[4] = 1; runTo(UA.g.t + 1 * S); check("button 2 started a run", A::saState == A::SA_M2_RUN1);
     write(UA, {0x39, 1, 1}); write(UA, {0x39, 1, 2}); write(UA, {0x39, 2, 2}); runTo(UA.g.t + 2 * S); write(UA, finAt(1, 5)); write(UA, finAt(2, 5)); runTo(UA.g.t + 2 * S); check("no sound from either gate", sounds(UA, t0).empty() && sounds(UB, t0).empty());
-    t0 = UA.g.t; write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(UA.g.t + 4 * S); auto p = sounds(UA, t0); hear("start signal", p); check("set and go still sound, both loud", p.size() == 2 && near_(p[0].ms, 100, 3) && near_(p[1].ms, 300, 3) && p[0].duty == 511 && p[1].duty == 511);
+    t0 = UA.g.t; write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(UA.g.t + 4 * S); auto p = sounds(UA, t0); hear("start signal", p); check("set and go still sound", p.size() == 2 && near_(p[0].ms, 100, 3) && near_(p[1].ms, 800, 3) && p[0].duty == 256 && p[1].duty == 511);
   } else if (s == "beeps-rev2") {      // an older board never makes a sound, or remembers one
     pair(2); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S); size_t w = UA.g.digitalWrites25.size();
     tapB1(UA); double go = UA.g.t + 1 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 1.5 * S);
@@ -469,12 +469,90 @@ int main(int argc, char** argv) {
     check("they survive a power cycle", C::soundPack(C::evSound[1]) == val(1000, 30, 5) && C::soundPack(C::evSound[3]) == val(4000, 1000, 1) && C::soundPack(C::evSound[2]) == val(3000, 200, 2));
     C::saState = C::SA_ARMED; cur = &UC.g; C::saState = C::SA_READY; C::saMirror = false; t0 = UC.g.t; C::saGo(C::SA_ARMED); runTo(t0 + 0.75 * S); p = sounds(UC, t0); hear("armed, no phone", p);
     check("button timing uses them: five of 30 ms at 1000 Hz, quiet", p.size() == 5 && p[0].hz == 1000 && p[4].hz == 1000 && p[0].duty == 102 && near_(p[4].ms, 30, 3));
+  } else if (s.rfind("mode2", 0) == 0 || s == "gate-run") {
+    // The start with three beeps, asked for by the phone. The phone is on gate 2, so every
+    // command and event crosses the radio link; the beeps are all from gate 1.
+    boot(UA, a, "A", 1, 0, 12, 3); boot(UB, b, "B", 2, 0.35 * S, -9, 3); connect(UB); runTo(6 * S);
+    write(UB, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); runTo(UB.g.t + 0.1 * S); write(UB, {0x38, 0});   // apart: a3 holds one command at a time runTo(UB.g.t + 3 * S);
+#ifdef G1_B
+    auto bBusy = [](bool want) { return want; };                          // a3 never knows, and never slows its sensor
+#else
+    auto bBusy = [](bool) { cur = &UB.g; return B::timingActive(millis()); };
+#endif
+    auto lo = [](int v) { return (uint8_t)v; }; auto hi = [](int v) { return (uint8_t)(v >> 8); };
+    auto start = [&](int marks, int set, int mn, int mx, int seq) { return std::vector<uint8_t>{0x36, 1, 0, 0xFF, 0, 0x3A, 1, lo(mn), hi(mn), lo(mx), hi(mx), lo(marks), hi(marks), lo(set), hi(set), (uint8_t)seq}; };
+    const std::vector<uint8_t> cancel{0x36, 0xFF, 0, 0xFF, 0, 0x3A, 0xFF, 0, 0, 0, 0};   // both inside a SET_PARAM, as the app sends them
+    auto us = [](const std::vector<uint8_t>& d) { return d[2] | d[3] << 8 | d[4] << 16 | (uint32_t)d[5] << 24; };
+    // events of one type the phone got, once each, as the app counts them: (flags, stamp)
+    auto got = [&](uint8_t type) { std::vector<std::pair<int, uint32_t>> o; for (auto& x : UB.g.notes) if (x.d[0] == type && x.d[1] == 1) { std::pair<int, uint32_t> e{x.d[6], us(x.d)}; if (std::find(o.begin(), o.end(), e) == o.end()) o.push_back(e); } return o; };
+    UB.g.notes.clear(); double t0 = UB.g.t;
+    if (s == "mode2-start") {
+      for (int i = 0; i < 3; i++) { write(UB, start(3000, 2000, 1500, 1500, 7)); runTo(UB.g.t + 0.06 * S); }   // three copies, as the app sends
+      bool busy = false; runTo(t0 + 2.9 * S, [&] { if (UB.g.t > t0 + 1 * S) busy = A::ssPending && bBusy(true); });
+      check("nothing sounds while it waits, and both gates know something is being timed", busy && sounds(UA, t0).empty());
+      runTo(t0 + 9 * S); auto p = sounds(UA, t0); hear("marks, set, go", p); auto ev = got(3);
+      check("three beeps, from the start gate only, however many copies arrive", p.size() == 3 && sounds(UB, t0).empty());
+      check("marks after 3 s, set 2 s after marks ends, go 1.5 s after set ends", p.size() == 3 && near_(p[0].at, 3000, 15) && near_(p[1].at - p[0].at - 100, 2000, 5) && near_(p[2].at - p[1].at - 100, 1500, 5));
+      check("go is louder and eight times as long", p.size() == 3 && p[0].ms == 100 && p[1].ms == 100 && near_(p[2].ms, 800, 3) && p[0].duty == 256 && p[1].duty == 256 && p[2].duty == 511);
+      check("the phone hears of each beep once, in order", ev.size() == 3 && ev[0].first == 2 && ev[1].first == 4 && ev[2].first == 1);
+      uint32_t at = (uint32_t)localUs(UA.g, t0 + p[2].at * 1000) + (uint32_t)A::clkOffset; printf("  go stamped %.3f ms from its first sound\n", (int32_t)(ev[2].second - at) / 1000.0);
+      check("go is stamped within 0.1 ms of its first sound", std::abs((int32_t)(ev[2].second - at)) < 100);
+      check("the pitch never changes while a sound is playing", UA.g.tunedLoud == 0);
+      // crossings either side of go: all of them reach the phone, in the clock go is in
+      double w = UB.g.t + 8 * S; UA.g.dist = breaks({w - 2.5 * S, w + 2 * S}, 0.05 * S); UB.g.dist = breaks({w + 3 * S}, 0.05 * S); UB.g.notes.clear(); t0 = UB.g.t;
+      write(UB, start(3000, 2000, 2800, 2800, 8)); runTo(w + 5 * S); ev = got(3);
+      uint32_t g2 = 0, g1a = 0, g1b = 0; for (auto& x : UB.g.notes) if (x.d[0] == 1) { if (x.d[1] == 2) g2 = us(x.d); else if (!g1a) g1a = us(x.d); else if (us(x.d) != g1a) g1b = us(x.d); }
+      int32_t early = ev.size() == 3 ? (int32_t)(g1a - ev[2].second) / 1000 : 0, leg = (int32_t)(g2 - g1b) / 1000; printf("  early crossing %d ms from go, gate 1 to gate 2 %d ms\n", early, leg);
+      check("a crossing between set and go is reported, and does not stop the start", ev.size() == 3 && early < -2000 && early > -2800 && g1b && near_(leg, 1000, 8));
+    } else if (s == "mode2-cancel") {
+      int k = 0; for (double at : {1.0, 4.0, 6.3}) {      // before marks, after marks, after set
+        t0 = UB.g.t; UB.g.notes.clear(); auto f = start(3000, 2000, 2000, 2000, 20 + k); write(UB, f); runTo(t0 + at * S); write(UB, cancel); double c = UB.g.t; if (!k) { runTo(c + 0.03 * S); write(UB, f); }   // a copy that comes late
+        runTo(c + 9 * S); auto p = sounds(UA, t0); hear("cancelled", p); bool go = false; for (auto& e : got(3)) if (e.first & 1) go = true;
+        check("cancelled: nothing more, no go, and both gates are free", (int)p.size() == k && !go && !A::ssPending && !bBusy(false)); k++; }
+      t0 = UB.g.t; write(UB, start(500, 500, 500, 500, 40)); runTo(t0 + 0.2 * S); write(UB, cancel); runTo(UB.g.t + 0.1 * S); t0 = UB.g.t; write(UB, start(500, 500, 500, 500, 41)); runTo(t0 + 4 * S); check("cancel, then start again at once: a whole start", sounds(UA, t0).size() == 3);
+      t0 = UB.g.t; write(UB, start(500, 500, 500, 500, 41)); runTo(t0 + 4 * S); check("a number used again later is a new start", sounds(UA, t0).size() == 3);
+      t0 = UB.g.t; write(UB, start(2000, 500, 500, 500, 42)); runTo(t0 + 0.5 * S); tapB1(UA); runTo(UA.g.t + 0.3 * S); check("button 1 starts nothing during the countdown", A::saState == A::SA_READY); runTo(t0 + 6 * S); check("and does not disturb it", sounds(UA, t0).size() == 3);
+    } else if (s == "mode2-leave") {
+      write(UB, start(2000, 1000, 1500, 1500, 1)); runTo(t0 + 3.5 * S); size_t n = sounds(UA, t0).size(); disconnect(UB); runTo(t0 + 12 * S); auto p = sounds(UA, t0); hear("phone left after set", p);
+#ifndef G1_B                            // a3 never says it had a phone, so nobody can know
+      check("the phone leaving stops the start, on the other gate too", n >= 1 && p.size() == n && !A::ssPending);
+#endif
+      connect(UA); runTo(UA.g.t + 3 * S); write(UA, {0x38, 0}); t0 = UA.g.t; write(UA, start(2000, 1000, 1500, 1500, 2)); runTo(t0 + 1 * S); disconnect(UA); runTo(t0 + 12 * S); check("and when it was on the start gate itself", sounds(UA, t0).empty() && !A::ssPending);
+      connect(UA); runTo(UA.g.t + 3 * S); write(UA, {0x38, 0}); t0 = UA.g.t; write(UA, start(200, 200, 300, 300, 3)); runTo(t0 + 1.2 * S); n = sounds(UA, t0).size(); disconnect(UA); runTo(t0 + 4 * S); p = sounds(UA, t0); hear("left during go", p); check("a go already sounding is not cut short", n == 3 && p.size() == 3 && near_(p[2].ms, 800, 3));
+    } else if (s == "mode2-random") {
+      double mn = 1e9, mx = 0; int bad = 0; for (int i = 0; i < 40; i++) { t0 = UB.g.t; write(UB, start(50, 50, 1500, 3000, 50 + i)); runTo(t0 + 4.5 * S); auto p = sounds(UA, t0); if (p.size() != 3) { bad++; continue; } double w = p[2].at - p[1].at - 100; mn = std::min(mn, w); mx = std::max(mx, w); }
+      printf("  40 starts: set to go from %.0f to %.0f ms\n", mn, mx); check("always inside the range, and spread over it", !bad && mn > 1497 && mx < 3006 && mn < 1750 && mx > 2750);
+      t0 = UB.g.t; write(UB, start(50, 50, 3000, 1000, 120)); runTo(t0 + 5 * S); auto p = sounds(UA, t0); check("a range the wrong way round waits the longer one", p.size() == 3 && near_(p[2].at - p[1].at - 100, 3000, 5));
+      t0 = UB.g.t; write(UB, start(60000, 0, 0, 0, 121)); runTo(t0 + 1 * S); check("a set to go of 0 is still a cancel", !A::ssPending);
+    } else if (s == "mode2-sounds") {
+      auto val = [](uint32_t hz, uint32_t ms, uint32_t n) { return hz | (ms << 12) | (n << 22); }; auto bytes = [](std::vector<uint32_t> v) { std::vector<uint8_t> o; for (uint32_t x : v) for (int i = 0; i < 4; i++) o.push_back((uint8_t)(x >> (8 * i))); return o; };
+      write(UB, {0x39, 1, 7}); runTo(UB.g.t + 0.6 * S); bool ninth = false; for (auto& x : UB.g.notes) if (x.d[0] == 0x22 && x.d[2] == 1 && x.d.size() == 16 && x.d[11] == 8) ninth = true; check("the ninth sound is reported", ninth);
+      write(UB, setSnd(1, 8, 1500, 60, 2)); runTo(UB.g.t + 0.3 * S); check("set and saved apart from the first eight", A::soundPack(A::evSound[8]) == val(1500, 60, 2) && UA.g.nvs["eqx/snd"].size() == 32 && UA.g.nvs["eqx/snd2"].size() == 4);
+      t0 = UB.g.t; auto v = setSnd(1, 0, 1500, 200, 2); write(UB, {0x39, 1, 24, v[5], v[6], v[7], v[8]}); runTo(t0 + 1 * S); check("and can be tried", sounds(UA, t0).size() == 2);
+      // what b12 left behind
+      auto old = [&](uint32_t go) { return bytes({val(2000, 60, 1), val(1000, 30, 5), val(2000, 300, 1), val(2000, 120, 2), val(2000, 400, 1), val(2000, 150, 3), val(2000, 100, 1), go}); };
+      power(UA); UC.g.nvs["eqx/snd"] = old(val(2000, 300, 1)); UC.g.pin[32] = 1; boot(UC, c, "A again", 1, UB.g.t, 0, 3);
+      check("sounds set on b12 are kept, and its default go becomes the new one", C::soundPack(C::evSound[1]) == val(1000, 30, 5) && C::evSound[7].ms == 800 && C::soundPack(C::evSound[8]) == val(2000, 100, 1));
+      UC.g.nvs["eqx/snd"] = old(val(3000, 500, 2)); C::extParamsLoad(); check("a go someone chose stays", C::soundPack(C::evSound[7]) == val(3000, 500, 2));
+      C::evSound[7] = {2000, 300, 1}; C::soundsSave(); C::extParamsLoad(); check("and 300 ms chosen on this build stays too", C::evSound[7].ms == 300);
+    } else {                            // gate-run: what the phone is told about button runs
+      // button 1, once the gate has had time to decide that a silent partner is an a3
+      runTo(UB.g.t + 8 * S); tapB1(UA); runTo(UA.g.t + 1 * S); auto r = got(5); check("button 1: armed", r.size() == 1 && r[0].first == 1 && A::saState == A::SA_ARMED);
+      double go = UA.g.t; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 3 * S); check("a finished run adds nothing", A::saState == A::SA_RESULT && got(5).size() == 1);
+      UB.g.notes.clear(); tapB1(UA); runTo(UA.g.t + 1 * S); check("nor does clearing the result", A::saState == A::SA_READY && got(5).empty() && count(UB, 4) >= 1);
+      tapB1(UA); runTo(UA.g.t + 1 * S); tapB1(UA); runTo(UA.g.t + 1 * S); r = got(5); check("armed, then cancelled", r.size() == 2 && r[0].first == 1 && r[1].first == 0);
+      // button 2
+      UB.g.notes.clear(); UA.g.pin[4] = 0; runTo(UA.g.t + 0.8 * S); check("holding button 2 says nothing yet", got(5).empty()); UA.g.pin[4] = 1; runTo(UA.g.t + 1 * S); r = got(5);
+      check("released: the exact go of the display's clock", r.size() == 1 && r[0].first == 2 && r[0].second == A::saGoUs); runTo(UA.g.t + 31 * S); r = got(5); check("nobody runs: stopped", r.size() == 2 && r[1].first == 0);
+      // a run the phone armed is not the gate's own
+      UB.g.notes.clear(); runTo(UA.g.t + 3 * S); write(UB, {0x37, 0xFF, 1}); go = UA.g.t + 1 * S; UA.g.dist = breaks({go}, 0.05 * S); UB.g.dist = breaks({go + 1 * S}, 0.05 * S); runTo(go + 3 * S); write(UB, {0x37, 0xFF, 0}); runTo(UA.g.t + 1 * S); check("nothing about a run the phone armed", got(5).empty());
+    }
   } else if (s == "beeps-signal") {    // start signal with other sounds; and nothing is taken mid-run
     pair(3); connect(UA); runTo(6 * S); write(UA, {0x30, 2, 0x24,0,0,0,0,1, 1, 0x24,0,0,0,0,2, 2}); write(UA, {0x38, 0}); runTo(UA.g.t + 3 * S);
     write(UA, setSnd(1, 6, 1200, 200, 3)); write(UA, setSnd(1, 7, 3500, 500, 2)); runTo(UA.g.t + 0.3 * S);
     double t0 = UA.g.t; UA.g.notes.clear(); write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(t0 + 5 * S); auto p = sounds(UA, t0); hear("set, go", p);
     check("three set beeps, the full 1.5 s pause after the last, then two go", p.size() == 5 && p[2].hz == 1200 && p[3].hz == 3500 && p[3].duty == 511 && near_(p[3].at - p[2].at - 200, 1500, 5) && near_(p[4].ms, 500, 3));
-    uint32_t go = 0; double at = 0; int n = 0; for (auto& x : UA.g.notes) if (x.d[0] == 3) { n++; go = x.d[2] | x.d[3] << 8 | x.d[4] << 16 | (uint32_t)x.d[5] << 24; }
+    uint32_t go = 0; double at = 0; int n = 0; for (auto& x : UA.g.notes) if (x.d[0] == 3 && (x.d[6] & 1)) { n++; go = x.d[2] | x.d[3] << 8 | x.d[4] << 16 | (uint32_t)x.d[5] << 24; }
     at = localUs(UA.g, t0 + p[3].at * 1000) + (uint32_t)A::clkOffset; printf("  go stamped %.3f ms from its first sound\n", (int32_t)(go - (uint32_t)at) / 1000.0);
     check("go is stamped once, within 0.1 ms of its first sound", n == 1 && std::fabs((int32_t)(go - (uint32_t)at) / 1000.0) < 0.1); check("the pitch never changes while a sound is playing", UA.g.tunedLoud == 0);
     t0 = UA.g.t; write(UA, {0x3A, 1, 0xDC, 0x05, 0xDC, 0x05}); runTo(t0 + 0.3 * S); write(UA, {0x3A, 1, 0, 0, 0, 0}); double cx = UA.g.t; runTo(t0 + 4 * S); p = sounds(UA, cx + 0.02 * S); check("cancel during the set beeps stops them and the go", p.empty() && UA.g.toneHz == 0);
