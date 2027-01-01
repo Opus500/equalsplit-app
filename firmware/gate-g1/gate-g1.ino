@@ -14,7 +14,10 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g1-a3 (set in adv mfg-data)"
+#define FW_BUILD "gate-g1-a5 (a4 + set numbers 1-8)"
+// a5 = a4 plus set numbers above 3 (docs/MORE-SETS.md). On Sets 1-3 it behaves as a4.
+// a4 = a3 plus the seven fixes in docs/GATE-G1-A4.md. No new messages, settings or
+// features: the app and an a3 partner cannot tell the difference (V2_FW_VER stays 3).
 // ============================================================================
 
 #include <Wire.h>
@@ -31,12 +34,24 @@
 // (contract §15 — load-bearing, F1 proved omitting it silently kills the network).
 //
 // g1: the channel IS the set (docs/SETS-G1.md). Derived from params.setNumber at
-// BOOT only (reboot-to-apply, contract §8.1 SET_NUMBER): Set 1→ch1, 2→ch6, 3→ch11 —
-// the three mutually non-overlapping 2.4 GHz channels, legal worldwide (why the cap
-// is 3). No runtime channel change ever: channel and peer registration cannot drift.
+// BOOT only (reboot-to-apply, contract §8.1 SET_NUMBER). There are three mutually
+// non-overlapping 2.4 GHz channels legal worldwide (1, 6, 11), so sets take them in
+// turn and SHARE them from Set 4 up: 1,4,7→ch1  2,5,8→ch6  3,6→ch11. What keeps sets
+// apart is the membership filter (§5b), which goes by set number, not by channel.
+// No runtime channel change ever: channel and peer registration cannot drift.
+//
+// TO ADD MORE SETS raise SET_MAX, here and in gate-g1/gate-g2 alike, and MAX_SETS in
+// src/ble/sets.ts. Never renumber or move a set that has shipped: 1-3 are what a3 uses.
+#ifndef SET_MAX
+#define SET_MAX 8
+#endif
+static_assert(SET_MAX >= 3 && SET_MAX <= 255, "the set number travels in one byte");
 uint8_t espnowChannel   = 1;   // set in setup() from params.setNumber
 uint8_t bootedSetNumber = 1;   // the set we actually came up on (STATUS caps bits 4-6)
-static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); }
+static uint8_t setToChannel(uint8_t s) {
+  static const uint8_t CH[3] = {1, 6, 11};
+  return CH[(s - 1) % 3];
+}
 
 // ===================== v2 wire constants (FROZEN, §5) =======================
 #define V2_FW_VER 3   // g1 (channel-per-set). proto_ver stays 2 — no frame format changed.
@@ -118,7 +133,9 @@ volatile int32_t clkOffset = 0;
 volatile bool    timeSynced = true;
 bool     isMaster = true;
 uint8_t  lowestMac[6] = {0};
-uint32_t tsMinRtt = 0xFFFFFFFFUL;
+uint32_t tsMinRtt = 0xFFFFFFFFUL;          // round trip of the sample in use
+uint32_t tsCandRtt = 0xFFFFFFFFUL;         // a4: best sample of the current 10 s window
+int32_t  tsCandOff = 0;
 uint32_t tsSeq = 0;
 unsigned long lastTsPingMs = 0, lastTsResetMs = 0;
 
@@ -168,9 +185,13 @@ unsigned long buzzerOffMs = 0;
 unsigned long lastHeartbeatMs = 0;
 
 // ===================== command handoff (NimBLE task -> loop) ===============
-volatile bool v2CmdPending = false;
-uint8_t v2CmdBuf[32];
-volatile uint8_t v2CmdLen = 0;
+// a4: a RING, not one slot. The app writes several commands back to back, and a loop
+// pass can last several ms, so one slot silently dropped the earlier ones. Single
+// producer (NimBLE task), single consumer (loop).
+#define V2_CMD_SLOTS 12
+uint8_t v2CmdBuf[V2_CMD_SLOTS][32];
+uint8_t v2CmdLen[V2_CMD_SLOTS];
+volatile uint8_t v2CmdHead = 0, v2CmdTail = 0;
 
 // ===================== inbound ESP-NOW staging =============================
 #define V2_RX_SLOTS 8
@@ -220,6 +241,8 @@ unsigned long saBtnLockMs = 0;    // B1 post-action lockout (restores v1's 500ms
 unsigned long v2B2PressMs = 0;    // when B2 was pressed (for the Mode-2 hold detect)
 unsigned long lastDisplayUpdate = 0;
 char lastRender[28] = "";
+const uint8_t OLED_STEPS = 16;             // a4: 8 rows x 2 halves
+uint8_t oledStep = OLED_STEPS;             // a4: next piece to send; OLED_STEPS = nothing pending
 const unsigned long SA_BTN_LOCK_MS = 500;          // v1 idle-lockout value
 const unsigned long SA_M2_HOLD_MIN_MS = 300;       // min B2 hold before "release to start"
 const unsigned long SA_RESULT_AUTOCLEAR_MS = 4000; // mirror result auto-return
@@ -232,6 +255,7 @@ uint16_t recentCount = 0;   // total pushed; display shows the last few, newest 
 
 // ===================== forward declarations ================================
 uint32_t rd32(const uint8_t* p);
+unsigned long ageMs(unsigned long now, unsigned long stamp);
 void putU32(uint8_t* b, uint32_t v);
 int32_t  sdiff32(uint32_t a, uint32_t b);
 uint32_t sharedMicros();
@@ -246,6 +270,7 @@ void paramsRestoreDefaults();
 void applyParam(uint16_t pid, uint32_t val);
 bool readLuna(int16_t &dist);
 void setLunaFrameRate(uint8_t fps);
+void lunaRateService(unsigned long nowMs);
 void v2Enqueue7(const uint8_t* f);
 void v2EmitLocalEvent(uint8_t type, uint32_t sharedUs, uint8_t flags);
 void v2ServiceQueue();
@@ -285,11 +310,20 @@ void pushRecentRun(bool isM2, uint32_t totalMs, uint32_t s1, uint32_t s2);
 void saOnEvent(uint8_t type, bool local, uint32_t us);
 void saService(unsigned long now);
 void saRender();
+void oledPump();
 bool detectDisplay();
 void setupBLE();
 void serviceConnParam();
 
 // ===================== small utilities =====================================
+// a4: milliseconds since `stamp`, or 0 if the stamp is NEWER than `now`. loop() reads
+// `now` once at the top; a partner's frame handled later in the same pass can be stamped
+// 1 ms after it, and a plain unsigned `now - stamp` is then 4 billion: a partner heard
+// from this instant counted as gone, and an armed gate dropped its arm.
+unsigned long ageMs(unsigned long now, unsigned long stamp) {
+  long d = (long)(now - stamp);
+  return d < 0 ? 0UL : (unsigned long)d;
+}
 uint32_t rd32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -333,7 +367,7 @@ void clampParams() {
   params.thresholdCm         = (uint16_t)clampU32(params.thresholdCm, 10, 800);
   params.standaloneTimeoutMs = clampU32(params.standaloneTimeoutMs, 3000, 600000);
   params.rebroadcastN        = (uint8_t)clampU32(params.rebroadcastN, 1, 5);
-  params.setNumber           = (uint8_t)clampU32(params.setNumber, 1, 3);   // garbage → legal channel
+  params.setNumber           = (uint8_t)clampU32(params.setNumber, 1, SET_MAX);   // garbage → legal channel
 }
 // Arduino core runs nvs_flash_init (with erase-on-error) before setup(), so
 // partition-level self-heal is handled. We add a magic+version+CRC blob so we
@@ -383,7 +417,10 @@ void applyParam(uint16_t pid, uint32_t val) {
     case PID_THRESHOLD_CM:      params.thresholdCm = (uint16_t)val; break;
     case PID_STANDALONE_TMO_MS: params.standaloneTimeoutMs = val; break;
     case PID_EVENT_REBROADCAST: params.rebroadcastN = (uint8_t)val; break;
-    case PID_SET_NUMBER:        params.setNumber = (uint8_t)val; break;   // takes effect NEXT boot
+    case PID_SET_NUMBER:                           // takes effect NEXT boot
+      // REFUSED, not clamped: a3/a4 turn "Set 4" into Set 3, onto a working pair.
+      if (val < 1 || val > SET_MAX) return;
+      params.setNumber = (uint8_t)val; break;
     default: return;                               // reserved / unknown = no-op
   }
   clampParams();
@@ -397,7 +434,31 @@ void setLunaFrameRate(uint8_t fps) {
   for (int i = 0; i < 5; i++) sum += cmd[i];
   cmd[5] = sum & 0xFF;
   Serial2.write(cmd, 6);
-  delay(100);
+}
+// a4: the frames themselves show the rate. The sensor forgets 250 Hz whenever its power
+// dips and comes back at its 100 Hz default, which stamps a beam up to 10 ms late; a3
+// set the rate once at boot and never looked again. Two slow seconds in a row and it is
+// set again, at most every 5 s, without waiting.
+uint32_t lunaFrames = 0;
+void lunaRateService(unsigned long nowMs) {
+  static unsigned long windowMs = 0, repairMs = 0;
+  static uint8_t slow = 0;
+  static bool reported = false;
+  if (nowMs - windowMs < 1000) return;
+  uint32_t fps = lunaFrames; lunaFrames = 0;
+  bool whole = nowMs - windowMs < 1100;              // not the first window after boot
+  windowMs = nowMs;
+  if (!whole) return;
+  if (fps >= 200) {
+    slow = 0;
+    if (!reported) { reported = true; Serial.printf("[luna] %lu frames/s\n", (unsigned long)fps); }
+    return;
+  }
+  if (slow < 2) slow++;
+  if (slow < 2 || nowMs - repairMs < 5000) return;
+  repairMs = nowMs; slow = 0; reported = false;
+  Serial.printf("[luna] only %lu frames/s, setting 250 Hz again\n", (unsigned long)fps);
+  setLunaFrameRate(250);
 }
 bool readLuna(int16_t &dist) {
   while (Serial2.available() >= 9) {
@@ -531,11 +592,12 @@ void v2ServiceHeartbeat(unsigned long nowMs) {
   unsigned long iv = (v2GateId == 0) ? 1000UL : 5000UL;
   if ((long)(nowMs - lastHeartbeatMs) < (long)iv) return;
   lastHeartbeatMs = nowMs;
-  uint8_t f[8];
+  uint8_t f[9];
   f[0] = V2_HEARTBEAT; memcpy(&f[1], myMac, 6);
   f[7] = bootedSetNumber;                  // membership tag (contract §10, g1-a2)
-  esp_now_send(bcastMAC, f, 8);
-  notifyEvent(f, 8);
+  f[8] = SET_MAX;                          // highest set this build accepts; absent = 3
+  esp_now_send(bcastMAC, f, 9);
+  notifyEvent(f, 9);
 }
 
 void v2SendPingReply(uint32_t appMicros) {
@@ -556,7 +618,7 @@ void v2SendStatusSelf() {
   uint8_t caps = 0x02;               // bit1 has_buttons (assumed on our units)
   if (has_display) caps |= 0x01;     // bit0 has_display (feature-detected)
   if (timeSynced)  caps |= 0x08;     // bit3 time_synced (bit2 buzzer_wired = 0)
-  caps |= (uint8_t)((bootedSetNumber & 0x07) << 4);        // bits4-6: ACTIVE set (g1+)
+  caps |= (uint8_t)((bootedSetNumber & 0x07) << 4);        // bits4-6: ACTIVE set, low 3 bits (whole number: HEARTBEAT [7])
   if (params.setNumber != bootedSetNumber) caps |= 0x80;   // bit7: reboot pending
   f[7] = caps;
   if (bleConnected) notifyEvent(f, 8);
@@ -581,17 +643,29 @@ void v2ApplyPong(const uint8_t* f) {
   uint32_t t4 = (uint32_t)micros();
   uint32_t rtt = (uint32_t)(t4 - t1);
   if (rtt > 50000UL) return;
-  if (rtt < tsMinRtt) {
-    tsMinRtt = rtt;
-    uint32_t midpoint = t1 + rtt / 2;
-    clkOffset = (int32_t)(t2 - midpoint);
-    timeSynced = true;
+  int32_t off = (int32_t)(t2 - (t1 + rtt / 2));
+  if (rtt < tsCandRtt) { tsCandRtt = rtt; tsCandOff = off; }        // best of this window
+  // A sample is wrong by at most rtt/2, so two that disagree by more than both can
+  // explain (plus drift) mean the MASTER'S CLOCK RESTARTED (battery swap): take the
+  // new one now instead of running on the dead clock until a quicker reply turns up.
+  int32_t jump = off - clkOffset; if (jump < 0) jump = -jump;
+  bool restarted = timeSynced && (uint32_t)jump > (rtt + tsMinRtt) / 2 + 2000;
+  if (!timeSynced || rtt < tsMinRtt || restarted) {
+    if (restarted) { tsCandRtt = rtt; tsCandOff = off; Serial.println("[v2] master clock restarted — resynced"); }
+    tsMinRtt = rtt; clkOffset = off; timeSynced = true;
   }
 }
 // Follower pings the network; the master answers. Master never pings.
 void v2ServiceTimeSync(unsigned long nowMs) {
   if (isMaster) return;
-  if ((long)(nowMs - lastTsResetMs) >= 10000) { lastTsResetMs = nowMs; tsMinRtt = 0xFFFFFFFFUL; }
+  // a4: every 10 s move to the BEST sample of the window, to follow crystal drift. a3
+  // forgot the old one and took whatever came next — and a reply delayed by a display
+  // redraw then set the clock wrong by up to half that delay.
+  if ((long)(nowMs - lastTsResetMs) >= 10000) {
+    lastTsResetMs = nowMs;
+    if (tsCandRtt != 0xFFFFFFFFUL) { tsMinRtt = tsCandRtt; clkOffset = tsCandOff; }
+    tsCandRtt = 0xFFFFFFFFUL;
+  }
   if ((long)(nowMs - lastTsPingMs) < 1000) return;   // 1s cadence — eases radio load
   lastTsPingMs = nowMs;
   tsSeq++;
@@ -610,7 +684,7 @@ void updateElection() {
                 isMaster ? "MASTER" : "follower",
                 lowestMac[0], lowestMac[1], lowestMac[2], lowestMac[3], lowestMac[4], lowestMac[5]);
   if (isMaster) { clkOffset = 0; timeSynced = true; }
-  else { tsMinRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
+  else { tsMinRtt = tsCandRtt = 0xFFFFFFFFUL; timeSynced = false; lastTsResetMs = millis(); }
 }
 void noteMac(const uint8_t* mac) {
   if (memcmp(mac, lowestMac, 6) < 0) { memcpy(lowestMac, mac, 6); updateElection(); }
@@ -695,9 +769,11 @@ void v2ExecCommand(const uint8_t* f, uint8_t len, bool fromBle) {
 }
 
 void v2HandleCommand() {
-  if (!v2CmdPending) return;
-  v2CmdPending = false;
-  v2ExecCommand(v2CmdBuf, v2CmdLen, true);
+  while (v2CmdTail != v2CmdHead) {
+    __sync_synchronize();                            // read the slot after seeing the head
+    v2ExecCommand(v2CmdBuf[v2CmdTail], v2CmdLen[v2CmdTail], true);
+    v2CmdTail = (v2CmdTail + 1) % V2_CMD_SLOTS;      // freed only after it has run
+  }
 }
 
 // A v2 frame arrived over ESP-NOW from another gate.
@@ -761,7 +837,11 @@ void v2ProcessInbound() {
         notifyEvent(f, len);
       }
     } else if (peerVerdict(src, now) == 1) {
-      v2HandleFrame(f, len);                   // same-set member: full processing
+      // a4: a clock reply counts only from OUR time master. A spare gate that has just
+      // been switched on believes it is the master until it hears a lower MAC, and
+      // answers clock pings with its own, unrelated clock.
+      bool strangerPong = f[0] == V2_TIME_SYNC && len >= 2 && f[1] == TS_PONG && memcmp(src, lowestMac, 6) != 0;
+      if (!strangerPong) v2HandleFrame(f, len);   // same-set member: full processing
     }                                          // foreign/unknown sender: dropped
     v2RxTail = (v2RxTail + 1) % V2_RX_SLOTS;
   }
@@ -784,7 +864,7 @@ void notePeerHeartbeat(const uint8_t* mac, uint8_t set, unsigned long now) {
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // empty slot first
     if (peerLastMs[k] == 0) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then stale foreign
-    if (peerSet[k] != bootedSetNumber && (now - peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
+    if (peerSet[k] != bootedSetNumber && ageMs(now, peerLastMs[k]) >= PEER_TIMEOUT_MS) slot = k;
   for (int k = 0; k < PEER_SLOTS && slot < 0; k++)   // then any foreign
     if (peerSet[k] != bootedSetNumber) slot = k;
   if (slot < 0) {                                    // all live members: oldest
@@ -815,7 +895,7 @@ uint8_t otherGateCount(unsigned long now) {
   uint8_t n = 0;
   for (int i = 0; i < PEER_SLOTS; i++)
     if (peerLastMs[i] != 0 && peerSet[i] == bootedSetNumber &&
-        (now - peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
+        ageMs(now, peerLastMs[i]) < PEER_TIMEOUT_MS) n++;
   return n;
 }
 
@@ -1063,7 +1143,16 @@ void saRender() {
       break;
     default: break;
   }
-  u8g2.sendBuffer();
+  oledStep = 0;                         // a4: oledPump() sends it, a piece per loop pass
+}
+// a4: a whole frame is 1184 bytes on a 400 kHz bus: 27 ms in one blocking call, during
+// which no sensor frame is read — so a finish crossed while the running clock was being
+// redrawn was stamped up to ~27 ms late. Half an 8-pixel row is ~2 ms, under half a
+// sensor frame, and the sensor is read between pieces.
+void oledPump() {
+  if (oledStep >= OLED_STEPS) return;
+  u8g2.updateDisplayArea((oledStep & 1) ? 8 : 0, oledStep >> 1, 8, 1);
+  oledStep++;
 }
 
 // ===================== feature detect ======================================
@@ -1097,10 +1186,13 @@ class CommandCallbacks : public NimBLECharacteristicCallbacks {
     (void)info;
     std::string v = c->getValue();
     if (v.size() < 1) return;
-    size_t n = v.size(); if (n > sizeof(v2CmdBuf)) n = sizeof(v2CmdBuf);
-    memcpy(v2CmdBuf, v.data(), n);
-    v2CmdLen = (uint8_t)n;
-    v2CmdPending = true;              // set last so loop() sees the buffer first
+    uint8_t nh = (v2CmdHead + 1) % V2_CMD_SLOTS;
+    if (nh == v2CmdTail) return;      // full (never seen): drop the newest
+    size_t n = v.size(); if (n > sizeof(v2CmdBuf[0])) n = sizeof(v2CmdBuf[0]);
+    memcpy(v2CmdBuf[v2CmdHead], v.data(), n);
+    v2CmdLen[v2CmdHead] = (uint8_t)n;
+    __sync_synchronize();             // the other core must see the slot before the head
+    v2CmdHead = nh;
   }
 };
 
@@ -1199,6 +1291,7 @@ void setup() {
   }
 
   setLunaFrameRate(250);
+  delay(100);
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);                                         // radio awake for ESP-NOW RX (§15)
@@ -1253,9 +1346,14 @@ void loop() {
   // LiDAR poll — feeds the always-on beam detector (emit + broadcast + standalone)
   {
     int16_t d;
-    while (readLuna(d)) v2BeamDetect(d, micros());
+    while (readLuna(d)) { lunaFrames++; v2BeamDetect(d, micros()); }
   }
 
+  lunaRateService(now);     // a4: put a sensor that fell back to 100 Hz back to 250
+
   saService(now);           // standalone state machine (§12.1.1)
-  if (has_display && (now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  if (has_display) {
+    if (oledStep < OLED_STEPS) oledPump();
+    else if ((now - lastDisplayUpdate) > 100) { lastDisplayUpdate = now; saRender(); }
+  }
 }

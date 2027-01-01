@@ -848,7 +848,14 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     // The Lab keeps its recovery controls and loses the bench that armed v1.
     const lab = code(join(SRC, 'components', 'V2Lab.tsx'));
     check('the Lab no longer arms v1', /armCompare|Arm run \(M1\)/.test(lab), false);
-    truthy('but still restores a stranded gate', /restoreDefaults/.test(lab) && /changeSet\(1\)/.test(lab));
+    truthy('but still restores a stranded gate', /restoreDefaults/.test(lab) && /changeSet\(n\)/.test(lab));
+    truthy('the Lab has a button for every set', /MAX_SETS \/ 4/.test(lab) && /setRows\.map/.test(lab));
+    truthy('the coach can pick any set in range',
+      /pickerSets\(items\.map\(\(it\) => it\.set\)\)\.map/.test(code(join(SRC, 'components', 'SetControl.tsx'))));
+    const prov = code(join(SRC, 'ble', 'V2Provider.tsx'));
+    truthy('a gate that cannot take the set is caught before anything is sent',
+      prov.indexOf('gatesTooOld(n, heard)') > 0 &&
+        prov.indexOf('gatesTooOld(n, heard)') < prov.indexOf('buildSetParam(GATE_ID_ALL, PARAM_SET_NUMBER, n, true)'));
 
     // The athlete page's "No drill" card states the fact and not the argument.
     const detail = code(join(SRC, 'components', 'AthleteDetail.tsx'));

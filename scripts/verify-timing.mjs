@@ -243,7 +243,8 @@ const P = (...b) => V.parseV2Frame(new Uint8Array(b));
 check('break', P(1, 2, 0x78, 0x56, 0x34, 0xf2, 0), { kind: 'beam', edge: 'break', gateId: 2, micros: 0xf2345678, flags: 0 });
 check('clear', P(2, 1, 1, 0, 0, 0, 0)?.edge, 'clear');
 check('buzzer / button', [P(3, 1, 1, 0, 0, 0, 1)?.kind, P(4, 1, 1, 0, 0, 0, 0)?.kind], ['buzzer', 'button']);
-check('heartbeat, with and without a set', [P(0x20, 1, 2, 3, 4, 5, 6, 2), P(0x20, 1, 2, 3, 4, 5, 6)].map((f) => [f.mac, f.setNumber]), [['01:02:03:04:05:06', 2], ['01:02:03:04:05:06', null]]);
+check('heartbeat, with and without a set', [P(0x20, 1, 2, 3, 4, 5, 6, 2), P(0x20, 1, 2, 3, 4, 5, 6)].map((f) => [f.mac, f.setNumber, f.maxSet]), [['01:02:03:04:05:06', 2, 3], ['01:02:03:04:05:06', null, 3]]);
+check('and the highest set a newer gate says it accepts', [P(0x20, 1, 2, 3, 4, 5, 6, 8, 8)].map((f) => [f.setNumber, f.maxSet]), [[8, 8]]);
 check('ping reply', P(0x40, 1, 0, 0, 0, 2, 0, 0, 0x80), { kind: 'pingReply', appMicros: 1, gateMicros: 0x80000002 });
 {
   const MIN = { 1: 7, 2: 7, 3: 7, 4: 7, 5: 7, 0x20: 7, 0x40: 9, 0x41: 8, 0x22: 10, 0x23: 7 };
@@ -294,8 +295,29 @@ const status = (caps, ...tail) => P(0x41, 1, 100, 0, 0xff, 0, 3, caps, ...tail);
 }
 {
   const b64 = (...b) => Buffer.from(b).toString('base64');
-  check('the set in the advert', [b64(255, 255, 1), b64(255, 255, 3)].map(V.parseAdvSet), [1, 3]);
-  check('anything else is "unknown", never a guess', [null, '', '!!', b64(255, 255), b64(255, 255, 0), b64(255, 255, 4), b64(76, 0, 2)].map(V.parseAdvSet), Array(7).fill(null));
+  check('the set in the advert, however high', [1, 3, 4, 8, 12].map((n) => V.parseAdvSet(b64(255, 255, n))), [1, 3, 4, 8, 12]);
+  check('anything else is "unknown", never a guess', [null, '', '!!', b64(255, 255), b64(255, 255, 0), b64(76, 0, 2)].map(V.parseAdvSet), Array(6).fill(null));
+}
+
+console.log('\n8. more than three sets');
+{
+  const S = await import('../src/ble/sets.ts');
+  const { readFileSync } = await import('node:fs');
+  // what a gate on set n puts in a status and in a heartbeat
+  const bits = (n) => status((n & 7) << 4).caps.setNumber;
+  const all = Array.from({ length: 16 }, (_, i) => i + 1);
+  check('the whole number is read back for Sets 1-16', all.map((n) => S.wholeSet(bits(n), n)), all);
+  check('before any heartbeat, the status alone', [S.wholeSet(bits(2), undefined), S.wholeSet(bits(2), null)], [2, 2]);
+  check('a heartbeat that disagrees is not believed', S.wholeSet(bits(2), 5), 2);
+  check('an a3 gate is caught before Set 4 is sent', S.gatesTooOld(4, { a: 8, b: 3 }), ['b']);
+  check('but not for Set 3, nor two new gates on Set 8', [S.gatesTooOld(3, { a: 3 }), S.gatesTooOld(8, { a: 8, b: 8 })], [[], []]);
+  check('a set neither gate has is caught too', S.gatesTooOld(9, { a: 8, b: 8 }), ['a', 'b']);
+  check('the picker with only old sets is what it was', S.pickerSets([1, null, 3, 3]), [1, 2, 3]);
+  check('and adds the others it sees, in order', S.pickerSets([12, 4, 4, null, 0]), [1, 2, 3, 4, 12]);
+  const cols = all.slice(0, S.MAX_SETS).map(S.setColor);
+  check('every set the Lab offers has its own colour', [new Set(cols).size, cols.includes(S.setColor(99))], [S.MAX_SETS, false]);
+  const max = ['g1', 'g2'].map((g) => Number(/#define SET_MAX (\d+)/.exec(readFileSync(new URL(`../firmware/gate-${g}/gate-${g}.ino`, import.meta.url), 'utf8'))?.[1]));
+  check('the app and both firmwares agree on the highest set', max, [S.MAX_SETS, S.MAX_SETS]);
 }
 
 {

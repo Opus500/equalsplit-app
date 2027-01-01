@@ -18,6 +18,7 @@ import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
 import { scanForGatesWithData, stopScan } from '../ble/bleClient';
 import { gateStatus } from '../ble/gateBar';
+import { pickerSets, setColor } from '../ble/sets';
 import { parseAdvSet } from '../ble/v2';
 import { CAP2_BATTERY } from '../ble/v2constants';
 import {
@@ -31,9 +32,6 @@ import {
 } from '../theme';
 
 type Found = { device: Device; name: string; set: number | null; rssi: number };
-
-const SET_COLORS: Record<number, string> = { 1: '#2563eb', 2: '#16a34a', 3: '#a855f7' };
-const setColor = (s: number | null | undefined) => (s ? SET_COLORS[s] ?? '#475569' : '#475569');
 
 export type SetControlHandle = { chooseSet: () => void };
 
@@ -305,7 +303,7 @@ function GateMenuModal({
           </Text>
 
           <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
-            {[1, 2, 3].map((n) => {
+            {pickerSets(items.map((it) => it.set)).map((n) => {
               const list = bySet[String(n)] ?? [];
               const has = list.length > 0;
               return (

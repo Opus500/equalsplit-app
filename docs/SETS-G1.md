@@ -1,5 +1,7 @@
 # g1 — Independent gate sets (channel-per-set)
 
+> **Sets 4-8 exist from `gate-g1-a5` and `gate-g2-b13`: see `MORE-SETS.md`.** The cap of 3 below is a1 to a4.
+
 > **Status: at `gate-g1-a3 (set in adv mfg-data)` — the FREEZE CANDIDATE, pending the ch6 soak.**
 > a1 passed the two-set DATA isolation test (2026-07-29) but exposed close-range cross-channel
 > leakage poisoning the peer count and — latently — the election (§5a); a2 added the set-tagged-

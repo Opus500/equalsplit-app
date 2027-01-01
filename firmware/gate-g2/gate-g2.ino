@@ -25,7 +25,7 @@
 //
 // BUMP FW_BUILD every change. __DATE__/__TIME__ auto-update only on a REAL
 // recompile, so a stale build cache is caught by an old compile timestamp.
-#define FW_BUILD "gate-g2-b15-starts (b14 + the app decides the beeps of a start)"
+#define FW_BUILD "gate-g2-b16-dev (b15 + b13, not for flashing)"
 // Naming: field units run gate-g1-a3 ("a3" in comments below means that build).
 // g2 bench builds are b1, b2, ... so they never read as the field firmware.
 // (The unflashed g2 dev builds before b1 were called g2-a1..a3.)
@@ -58,12 +58,24 @@
 // (contract §15 — load-bearing, F1 proved omitting it silently kills the network).
 //
 // g1: the channel IS the set (docs/SETS-G1.md). Derived from params.setNumber at
-// BOOT only (reboot-to-apply, contract §8.1 SET_NUMBER): Set 1→ch1, 2→ch6, 3→ch11 —
-// the three mutually non-overlapping 2.4 GHz channels, legal worldwide (why the cap
-// is 3). No runtime channel change ever: channel and peer registration cannot drift.
+// BOOT only (reboot-to-apply, contract §8.1 SET_NUMBER). There are three mutually
+// non-overlapping 2.4 GHz channels legal worldwide (1, 6, 11), so sets take them in
+// turn and SHARE them from Set 4 up: 1,4,7→ch1  2,5,8→ch6  3,6→ch11. What keeps sets
+// apart is the membership filter (§5b), which goes by set number, not by channel.
+// No runtime channel change ever: channel and peer registration cannot drift.
+//
+// TO ADD MORE SETS raise SET_MAX, here and in gate-g1/gate-g2 alike, and MAX_SETS in
+// src/ble/sets.ts. Never renumber or move a set that has shipped: 1-3 are what a3 uses.
+#ifndef SET_MAX
+#define SET_MAX 8
+#endif
+static_assert(SET_MAX >= 3 && SET_MAX <= 255, "the set number travels in one byte");
 uint8_t espnowChannel   = 1;   // set in setup() from params.setNumber
 uint8_t bootedSetNumber = 1;   // the set we actually came up on (STATUS caps bits 4-6)
-static uint8_t setToChannel(uint8_t s) { return s == 2 ? 6 : (s == 3 ? 11 : 1); }
+static uint8_t setToChannel(uint8_t s) {
+  static const uint8_t CH[3] = {1, 6, 11};
+  return CH[(s - 1) % 3];
+}
 
 // ===================== v2 wire constants (FROZEN, §5) =======================
 #define V2_FW_VER 6   // g2 (v3 board). proto_ver stays 2: existing frames unchanged, new types added.
@@ -646,7 +658,7 @@ void clampParams() {
   params.thresholdCm         = (uint16_t)clampU32(params.thresholdCm, 10, 800);
   params.standaloneTimeoutMs = clampU32(params.standaloneTimeoutMs, 3000, 600000);
   params.rebroadcastN        = (uint8_t)clampU32(params.rebroadcastN, 1, 5);
-  params.setNumber           = (uint8_t)clampU32(params.setNumber, 1, 3);   // garbage → legal channel
+  params.setNumber           = (uint8_t)clampU32(params.setNumber, 1, SET_MAX);   // garbage → legal channel
 }
 // Arduino core runs nvs_flash_init (with erase-on-error) before setup(), so
 // partition-level self-heal is handled. We add a magic+version+CRC blob so we
@@ -696,7 +708,10 @@ void applyParam(uint16_t pid, uint32_t val) {
     case PID_THRESHOLD_CM:      params.thresholdCm = (uint16_t)val; break;
     case PID_STANDALONE_TMO_MS: params.standaloneTimeoutMs = val; break;
     case PID_EVENT_REBROADCAST: params.rebroadcastN = (uint8_t)val; break;
-    case PID_SET_NUMBER:        params.setNumber = (uint8_t)val; break;   // takes effect NEXT boot
+    case PID_SET_NUMBER:                           // takes effect NEXT boot
+      // REFUSED, not clamped: a3/a4 turn "Set 4" into Set 3, onto a working pair.
+      if (val < 1 || val > SET_MAX) return;
+      params.setNumber = (uint8_t)val; break;
     default: return;                               // reserved / unknown = no-op
   }
   clampParams();
@@ -893,11 +908,12 @@ void v2ServiceHeartbeat(unsigned long nowMs) {
   unsigned long iv = (v2GateId == 0) ? 1000UL : 5000UL;
   if ((long)(nowMs - lastHeartbeatMs) < (long)iv) return;
   lastHeartbeatMs = nowMs;
-  uint8_t f[8];
+  uint8_t f[9];
   f[0] = V2_HEARTBEAT; memcpy(&f[1], myMac, 6);
   f[7] = bootedSetNumber;                  // membership tag (contract §10, g1-a2)
-  esp_now_send(bcastMAC, f, 8);
-  notifyEvent(f, 8);
+  f[8] = SET_MAX;                          // highest set this build accepts; absent = 3
+  esp_now_send(bcastMAC, f, 9);
+  notifyEvent(f, 9);
 }
 
 void v2SendPingReply(uint32_t appMicros) {
@@ -924,7 +940,7 @@ void v2SendStatusSelf() {
   if (has_display) caps |= 0x01;     // bit0 has_display (feature-detected)
   if (hwRev >= 3)  caps |= 0x04;     // bit2 buzzer_wired (rev 3 board)
   if (timeSynced)  caps |= 0x08;     // bit3 time_synced
-  caps |= (uint8_t)((bootedSetNumber & 0x07) << 4);        // bits4-6: ACTIVE set (g1+)
+  caps |= (uint8_t)((bootedSetNumber & 0x07) << 4);        // bits4-6: ACTIVE set, low 3 bits (whole number: HEARTBEAT [7])
   if (params.setNumber != bootedSetNumber) caps |= 0x80;   // bit7: reboot pending
   f[7] = caps;
   f[8] = hwRev;

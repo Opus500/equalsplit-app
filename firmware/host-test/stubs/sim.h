@@ -19,7 +19,7 @@
 
 typedef uint8_t byte;
 struct GateSim;
-struct Radio { double t; uint8_t src[6]; std::vector<uint8_t> d; };
+struct Radio { double t; uint8_t src[6]; std::vector<uint8_t> d; long tx = 0; };
 struct Notify { double t; std::vector<uint8_t> d; };
 struct Halt { const char* why; };             // thrown by deep sleep / restart
 
