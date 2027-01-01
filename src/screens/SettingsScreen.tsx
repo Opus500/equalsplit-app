@@ -177,7 +177,7 @@ export default function SettingsScreen({
               />
             </View>
             <Text style={styles.note}>
-              The GO beep start still beeps when this is off.
+              Mode 2 on the Timer still beeps when this is off.
             </Text>
             </View>
           ) : null}

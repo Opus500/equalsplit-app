@@ -493,6 +493,8 @@ int main(int argc, char** argv) {
       runTo(t0 + 9 * S); auto p = sounds(UA, t0); hear("marks, set, go", p); auto ev = got(3);
       check("three beeps, from the start gate only, however many copies arrive", p.size() == 3 && sounds(UB, t0).empty());
       check("marks after 3 s, set 2 s after marks ends, go 1.5 s after set ends", p.size() == 3 && near_(p[0].at, 3000, 15) && near_(p[1].at - p[0].at - 100, 2000, 5) && near_(p[2].at - p[1].at - 100, 1500, 5));
+      { double z = UB.g.t; for (int i = 0; i < 3; i++) { write(UB, start(0, 1000, 1500, 1500, 6)); runTo(UB.g.t + 0.06 * S); } runTo(z + 5 * S); auto q = sounds(UA, z); hear("no wait before marks", q);
+        check("no wait: marks at once, then set and go, once each", q.size() == 3 && q[0].at < 60 && near_(q[1].at - q[0].at - 100, 1000, 5) && near_(q[2].at - q[1].at - 100, 1500, 5)); UB.g.notes.clear(); }
       check("go is louder and eight times as long", p.size() == 3 && p[0].ms == 100 && p[1].ms == 100 && near_(p[2].ms, 800, 3) && p[0].duty == 256 && p[1].duty == 256 && p[2].duty == 511);
       check("the phone hears of each beep once, in order", ev.size() == 3 && ev[0].first == 2 && ev[1].first == 4 && ev[2].first == 1);
       uint32_t at = (uint32_t)localUs(UA.g, t0 + p[2].at * 1000) + (uint32_t)A::clkOffset; printf("  go stamped %.3f ms from its first sound\n", (int32_t)(ev[2].second - at) / 1000.0);

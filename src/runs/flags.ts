@@ -24,7 +24,7 @@ export function goNote(rawJson: string | null | undefined): string | null {
     if (v?.startSource !== 'buzzer' && v?.startSource !== 'button') return null;
     const s = (ms: unknown) => (typeof ms === 'number' ? (ms / 1000).toFixed(2) : null);
     const parts = [
-      v.startSource === 'buzzer' ? 'GO beep' : 'button 2 start',
+      v.startSource === 'buzzer' ? 'Mode 2' : 'button 2 start',
       s(v.split1Ms) && `${s(v.split1Ms)} to gate 1`,
       s(v.split2Ms) && `${s(v.split2Ms)} between gates`,
     ];

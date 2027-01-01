@@ -346,7 +346,7 @@ export default function HistoryScreen({
             const startSrc = runStartSource(item.raw_json);
             const handStarted = startSrc === 'tap';
             // g2 start signal: timed from the gate's go beep, so it includes reaction.
-            const goStart = startSrc === 'buzzer' ? 'GO beep' : startSrc === 'button' ? 'button 2' : null;
+            const goStart = startSrc === 'buzzer' ? 'Mode 2' : startSrc === 'button' ? 'button 2' : null;
             const open = expanded === item.id;
             return (
               <View>

@@ -178,12 +178,14 @@ for (const s of STARTS) {
 {
   const P = await import('../src/ble/startPlan.ts');
   const D = P.DEFAULT_DELAYS;
-  check('the waits Louis asked for', [D.marks, D.set, D.go].map(P.describeWait), ['10 s', '5 s', '1.5 to 3 s']);
-  check('nothing saved, rubbish, or out of range: the defaults', [null, '{', '{"marks":{"min":-1,"max":5},"go":{"min":5000,"max":2000},"set":{"min":1,"max":1}}'].map(P.parseDelays), [D, D, D]);
+  check('the waits Louis asked for', D, { marks: { min: 0, max: 0 }, set: { min: 5000, max: 5000 }, go: { min: 1500, max: 3000 } });
+  check('nothing saved, rubbish, or out of range: the defaults', [null, '{', '{"marks":{"min":-1,"max":5},"go":{"min":5000,"max":2000},"set":{"min":1,"max":1}}'].map((j) => P.parseDelays(j)), [D, D, D]);
+  check('the first wait has its own key', ['7000', '0', null, 'x', '-1', '99000'].map((m) => P.parseDelays(null, m).marks.min), [7000, 0, 0, 0, 0, 0]);
+  check('an old 10 s first wait, saved with the others, is not kept', P.parseDelays('{"marks":{"min":10000,"max":10000},"set":{"min":2000,"max":2000},"go":{"min":2000,"max":2000}}'), { marks: { min: 0, max: 0 }, set: { min: 2000, max: 2000 }, go: { min: 2000, max: 2000 } });
   const mine = { marks: { min: 0, max: 0 }, set: { min: 2000, max: 8000 }, go: { min: 2000, max: 2000 } };
   check('saved waits come back', P.parseDelays(JSON.stringify(mine)), mine);
   check('the ends of a range push each other, never cross', [P.moveWait(D.go, 'min', 4000, 'go'), P.moveWait(D.go, 'max', 1000, 'go')], [{ min: 4000, max: 4000 }, { min: 1000, max: 1000 }]);
-  check('limits hold: set to go is never 0, which would be a cancel', [P.moveWait(D.go, 'both', 0, 'go').min, P.moveWait(D.marks, 'both', 1e9, 'marks').max, P.moveWait(D.marks, 'both', -1, 'marks').min], [500, 60000, 0]);
+  check('limits hold: set to go is never 0, which would be a cancel', [P.moveWait(D.go, 'both', 0, 'go').min, P.moveWait(D.marks, 'both', 1e9, 'marks').max, P.moveWait(D.marks, 'both', -1, 'marks').min], [500, 30000, 0]);
   check('every wait fits the gate\'s 16 bits', Object.values(P.WAIT_LIMITS).every((l) => l.max <= 65535), true);
   let bad = 0;
   for (const key of ['marks', 'set', 'go']) for (let v = P.WAIT_LIMITS[key].min; v <= P.WAIT_LIMITS[key].max; v += P.WAIT_LIMITS[key].step) {

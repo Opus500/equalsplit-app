@@ -13,8 +13,8 @@
 // left as a fallback — a fallback that cannot work is a way to gate the working
 // screen wrongly, and that is exactly what happened.
 //
-// TWO WAYS TO START (StartChoice). First gate: the clock starts at a crossing. GO beep: the
-// start gate plays "on your marks", "set" and GO, and the clock starts at GO in the gates' own
+// TWO WAYS TO START (StartChoice). Mode 1: the clock starts at a crossing. Mode 2: the start
+// gate plays "on your marks", "set" and GO, and the clock starts at GO in the gates' own
 // clock. A run started by letting go of the gate's button 2 is timed the same way, and is saved
 // here too, for the athlete and drill on this screen.
 //
@@ -97,8 +97,8 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     !v2.ready || canBeep(1)
       ? null
       : canBeep(2)
-        ? 'GO beep needs the buzzer on the start gate. Here it is on the finish gate.'
-        : 'GO beep needs a start gate with a buzzer.';
+        ? 'Mode 2 needs the gate with the buzzer at the start. Yours is at the finish.'
+        : 'Mode 2 needs a start gate with a buzzer.';
   const standaloneSavedRef = useRef<StandaloneRun | null>(null);
   const signalSavedRef = useRef<SignalRun | null>(null);
   const layout = useLayout();
@@ -280,7 +280,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     return () => clearInterval(id);
   }, [v2.signalState]);
 
-  // A GO beep run is an ordinary Timer run (mode 1, the drill it is tagged with) that says how it
+  // A Mode 2 run is an ordinary Timer run (mode 1, the drill it is tagged with) that says how it
   // started. The total is GO to the finish gate, less the sound's travel time. Everything it was
   // worked out from is kept in raw_json.
   //
@@ -492,7 +492,9 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
                 ? 'Set'
                 : cue?.cue === 'marks'
                   ? 'On your marks'
-                  : `${cue?.full === false ? 'Set' : 'On your marks'} in ${Math.max(1, Math.ceil(((countingTo ?? clock) - clock) / 1000))}`}
+                  : cue?.full && startDelays.marks.max === 0
+                    ? 'Starting…'
+                    : `${cue?.full === false ? 'Set' : 'On your marks'} in ${Math.max(1, Math.ceil(((countingTo ?? clock) - clock) / 1000))}`}
           </Text>
         ) : (
           <Text style={styles.phase}>Armed — run through the start gate</Text>

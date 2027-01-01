@@ -6,14 +6,16 @@ bench tests are in section 2b of `GATE-V3-TEST.md`. Frames: `BLE-CONTRACT.md`.
 
 ## What the coach sees
 
-- On the Timer, a choice: **Starts on: First gate | GO beep**.
+- On the Timer, a choice: **Mode 1 | Mode 2**, with a line under it saying what it does. Mode 1
+  starts the clock at the first gate, Mode 2 at the GO beep.
 - Start, then a delay, "on your marks", a delay, "set", a delay, GO. Three beeps, all from the
   start gate. Timing starts exactly at GO. A Cancel button shows for the whole countdown.
-- Each delay is a fixed number of seconds or a random range (min to max), and adjustable:
+- The first delay is a slider on the Timer, 0 to 30 s, and the last value is remembered. The other
+  two are in Mode 2 settings, each fixed or random (min to max):
 
 | Delay | Default |
 |---|---|
-| Start to "on your marks" | 10 s |
+| Start to "on your marks" | 0 s |
 | "On your marks" to "set" | 5 s |
 | "Set" to GO | random, 1.5 to 3 s |
 
@@ -42,7 +44,7 @@ bench tests are in section 2b of `GATE-V3-TEST.md`. Frames: `BLE-CONTRACT.md`.
 ## Gates without a buzzer
 
 Only the start gate needs one, so in a mixed pair the v3 board should be the start gate. With no
-buzzer, GO beep is shown as unavailable, with the reason. Button 2 still works.
+buzzer, Mode 2 is shown as unavailable, with the reason. Button 2 still works.
 
 ## Firmware (v3 boards)
 

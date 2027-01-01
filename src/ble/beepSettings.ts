@@ -15,9 +15,9 @@ export const BEEP_EVENTS: readonly { label: string; def: BeepSound }[] = [
   { label: 'Run finished', def: { hz: 2000, ms: 120, count: 2 } },
   { label: 'Run timed out', def: { hz: 2000, ms: 400, count: 1 } },
   { label: 'Battery low', def: { hz: 2000, ms: 150, count: 3 } },
-  { label: 'GO beep start: “set”', def: { hz: 2000, ms: 100, count: 1 } },
-  { label: 'GO beep start: GO', def: { hz: 2000, ms: 800, count: 1 } },
-  { label: 'GO beep start: “on your marks”', def: { hz: 2000, ms: 100, count: 1 } },
+  { label: 'Mode 2: “set”', def: { hz: 2000, ms: 100, count: 1 } },
+  { label: 'Mode 2: GO', def: { hz: 2000, ms: 800, count: 1 } },
+  { label: 'Mode 2: “on your marks”', def: { hz: 2000, ms: 100, count: 1 } },
 ];
 export const EV_SET = 6;
 export const EV_MARKS = 8;

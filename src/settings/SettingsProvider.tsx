@@ -28,7 +28,7 @@ type SettingsValue = {
   // (±X accuracy, clock-sync detail, raw split values, the Debug tab); the
   // underlying data is still measured and stored — this only gates display.
   devMode: boolean;
-  /** The Timer's "Starts on": true = the GO beep, when the start gate can play it. Chosen on
+  /** The Timer's mode: true = Mode 2, the GO beep, when the start gate can play it. Chosen on
    *  the Timer, not in Settings. */
   goStart: boolean;
   /** The waits before each of its beeps (src/ble/startPlan.ts). */
@@ -56,7 +56,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         setDev((await getSetting('dev_mode')) === '1');
         setGS((await getSetting('start_signal')) === '1');
-        setSD(parseDelays(await getSetting('start_delays')));
+        setSD(parseDelays(await getSetting('start_delays'), await getSetting('marks_wait_ms')));
         const d = parseFloat((await getSetting('sound_distance_m')) ?? '');
         if (Number.isFinite(d)) setDist(Math.min(20, Math.max(0, d)));
       } catch {
@@ -79,7 +79,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const setStartDelays = useCallback((d: StartDelays) => {
     setSD(d);
-    setSetting('start_delays', JSON.stringify(d)).catch(() => {});
+    setSetting('start_delays', JSON.stringify({ set: d.set, go: d.go })).catch(() => {});
+    setSetting('marks_wait_ms', String(d.marks.min)).catch(() => {});
   }, []);
 
   const setSoundDistanceM = useCallback((m: number) => {

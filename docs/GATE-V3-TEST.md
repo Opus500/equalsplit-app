@@ -38,20 +38,20 @@ Serial at 115200. Commands: `HWREV?`, `HWREV 3`, `LOOPSTAT`, and the bring-up te
 - [ ] Do the same with the app: one quiet beep on the start gate at Arm, two on both gates about 1 s after the finish. Discard, or arm again, within that second: no beeps.
 - [ ] Settings → Gates → Beeps off silences the feedback beeps; turning it back on restores them. The setting survives a power cycle.
 
-## 2b. GO beep start (Mode 2, b14 on both gates, v3 board as the start gate)
-- [ ] Timer → Starts on → GO beep → Start. "On your marks in 10" counts down, then one short beep, 5 s, one short beep, 1.5–3 s, one long loud beep. The words on the phone change with the beeps.
+## 2b. Mode 2, the GO beep start (b14 on both gates, v3 board as the start gate)
+- [ ] Timer → Mode 2 → Start, with the slider at 0: one short beep at once, 5 s, one short beep, 1.5–3 s, one long loud beep. With the slider at 10, "On your marks in 10" counts down first. The words on the phone change with the beeps.
 - [ ] By ear, outdoors, from where the athlete stands: GO is clearly different, and the first two are loud enough. Pitch, length and number can be changed in Settings → Gates → Beep sounds.
-- [ ] Run through both gates. The time shows GO → Gate 1 and Gate 1 → Gate 2, and is saved with the current athlete and drill, tagged **GO beep** in History. Its personal best is separate from First gate runs.
-- [ ] Change → make each wait fixed, then random. The beeps follow. Close and reopen the app: the waits are kept.
+- [ ] Run through both gates. The time shows GO → Gate 1 and Gate 1 → Gate 2, and is saved with the current athlete and drill, tagged **Mode 2** in History. Its personal best is separate from Mode 1 runs.
+- [ ] Settings beside the slider → make each time fixed, then random. The beeps follow. Close and reopen the app: the slider and both times are kept.
 - [ ] Cancel before "on your marks", before "set" and after "set". No more beeps each time.
 - [ ] Turn off Bluetooth on the phone during the countdown. No GO beep.
 - [ ] Cross gate 1 before "set": nothing happens. Cross it between "set" and GO, then again after GO: the run is saved as **Likely false start**, timed from GO.
 - [ ] Cross gate 1 only between "set" and GO, then the finish: gate 1 to gate 2 is shown, and how early the crossing was. Neither kind counts as a personal best.
 - [ ] Button 2 with the phone connected: saved once, with the current athlete and drill, and the lineup moves on. Button 1: saved with no athlete, and the lineup stays.
 - [ ] Switch the start gate off during the countdown: the app says the start was cancelled. It does not wait forever.
-- [ ] Put a v2 board at the start: GO beep is dimmed and the app says why.
+- [ ] Put a v2 board at the start: Mode 2 is dimmed and the app says why.
 - [ ] v3 on b14 at the start, a3 at the finish, phone connected to the a3 gate: the three beeps still come. Turning off the phone does not stop them in this pair (known).
-- [ ] Compensation: at 2 m the sheet says 5.8 ms. Check a run's total against a reference time.
+- [ ] Compensation: at 2 m, Mode 2 settings → Advanced says 0.006 seconds. Check a run's total against a reference time.
 
 ## 3. Mixed pair (one v2 board and one v3 board, both on gate-g2)
 - [ ] Times normally, both in the app and standalone.
