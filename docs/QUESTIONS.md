@@ -14,7 +14,7 @@ My pick is first in each. Questions 1 and 3 come first; question 2 is answered.
 - **A. Use columns A and B of `BALL-DROP.md`.** Late drops on both the old and slider builds, with middle values within 0.005 s, is a pass for the slider.
 - B. Keep the written rule (averages within 4–5 ms). A few late drops can move an average by that much, so a good slider could fail.
 
-**4. Start signal: an athlete leaves before "go".** Today it is ignored and the total looks fast.
+**4. Start signal: an athlete leaves before "go".** ANSWERED: B, with the rules in `MODE2-PLAN.md`. Built in b14 and the app.
 - **A. Call a false start:** stop, error beep, nothing saved.
 - B. Time it, but mark it as a false start.
 - C. Leave it.
@@ -23,7 +23,7 @@ My pick is first in each. Questions 1 and 3 come first; question 2 is answered.
 - **A. Leave it for now.** The app now says the rep was not timed.
 - B. Gates keep recent crossings and send them after a reconnect. Rescues the rep, but needs firmware and careful rules about old crossings.
 
-**6. "Go" still sounds if the phone disconnects during the wait.**
+**6. "Go" still sounds if the phone disconnects during the wait.** ANSWERED: A, without the error beep. Built in b14, except when an a3 gate holds the phone.
 - **A. Cancel it.** The gate gives the error beep.
 - B. Let it sound. The run is not recorded.
 

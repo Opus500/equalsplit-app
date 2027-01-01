@@ -1,7 +1,8 @@
 # Mode 2 from the phone: agreed plan
 
-Agreed 2026-12-31. Nothing here is built yet. Order: 1. screen cleanup, 2. firmware and
-simulator tests, 3. Mode 2 in the app. Louis looks at 1 on his phone before 2 starts.
+Agreed 2026-12-31, and built the same day on `feature/ui-cleanup-mode2`: firmware
+`gate-g2-b14-mode2` and the app. Tested in simulation only. Not yet tried on real gates; the
+bench tests are in section 2b of `GATE-V3-TEST.md`. Frames: `BLE-CONTRACT.md`.
 
 ## What the coach sees
 
@@ -33,8 +34,10 @@ simulator tests, 3. Mode 2 in the app. Louis looks at 1 on his phone before 2 st
 - GO-beep times include the athlete's reaction, so they are kept apart from normal runs in
   charts and personal bests. (Today's start-signal runs are mixed in; that changes too.)
 - Runs started with button 2 on the gate save by themselves while the phone is connected, with
-  the current athlete and drill. On by default, for button 2 only. Button 1 runs keep their
-  setting.
+  the current athlete and drill. Button 1 runs always save too, with no athlete. There is no
+  setting for either (Louis, after testing on real gates).
+- This needs b14 on the gates. On older firmware the app cannot tell the buttons apart, so a
+  button 2 run is saved as gate 1 to gate 2, with no athlete.
 
 ## Gates without a buzzer
 
@@ -53,5 +56,8 @@ buzzer, GO beep is shown as unavailable, with the reason. Button 2 still works.
 - A ninth sound changes the size of the saved sound block and the GATE_INFO rotation. Old saved
   sounds must survive the update.
 - On older v3 firmware the app offers "set" and GO only.
-- Planned name `gate-g2-b13-mode2`. b13 is also used by the 8-set build (`gate-g2-b13-sets8`), so
-  one of them needs a new number before either is flashed.
+- Named `gate-g2-b14-mode2`, because b13 is the 8-set build (`gate-g2-b13-sets8`). b14 is built on
+  b12 and does **not** contain the 8 sets; b13 does not contain Mode 2. They have to be combined
+  before a batch of boards can have both.
+- An a3 gate holding the phone drops commands it does not know, so the start command travels
+  inside SET_PARAM, which a3 passes on. In that pair a lost phone does **not** stop the countdown.
