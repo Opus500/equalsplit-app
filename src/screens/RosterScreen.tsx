@@ -62,7 +62,7 @@ export default function RosterScreen({
   // The provider is the single source: the strip and pickers read the same list,
   // so an edit here can't leave them showing a stale roster.
   const roster = useRoster();
-  const { insets } = useLayout();
+  const { insets, wide } = useLayout();
   const all = roster.athletes;
   const [archivedOpen, setArchivedOpen] = useState(false);
   // Tapping a row opens the DETAIL view (progress); editing is a button inside it.
@@ -177,7 +177,8 @@ export default function RosterScreen({
   );
 
   return (
-    <View style={[styles.container, { paddingTop: topPad(insets) }]}>
+    // A phone's inset already clears the island; an iPad's status bar sits closer.
+    <View style={[styles.container, { paddingTop: topPad(insets, wide ? 16 : 2) }]}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>Roster</Text>
         <View style={styles.headerActions}>
@@ -223,10 +224,12 @@ export default function RosterScreen({
         </View>
       </View>
       <View style={styles.summary}>
-        <Text style={styles.summaryText}>
-          {active.length} athlete{active.length === 1 ? '' : 's'}
-          {inQueue.size ? ` · ${inQueue.size} in today's lineup` : ''}
-        </Text>
+        <View style={styles.counts}>
+          <Text style={styles.countMain}>
+            {active.length} athlete{active.length === 1 ? '' : 's'}
+          </Text>
+          <Text style={styles.countSub}>{inQueue.size} in today&apos;s lineup</Text>
+        </View>
         {inQueue.size ? (
           <Pressable
             onPress={() => setLineupOpen(true)}
@@ -559,9 +562,11 @@ const styles = StyleSheet.create({
   gearText: { color: '#94a3b8', fontSize: 20 },
   container: { flex: 1, backgroundColor: '#0e1116', paddingHorizontal: 16 },
   flex: { flex: 1 },
-  title: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 8 },
+  title: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 2 },
   summary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  summaryText: { color: '#8b98a9', fontSize: 13, flex: 1 },
+  counts: { flex: 1, minWidth: 0 },
+  countMain: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  countSub: { color: '#94a3b8', fontSize: 13, marginTop: 1 },
   tmplBtn: {
     paddingHorizontal: 12,
     paddingVertical: 7,
