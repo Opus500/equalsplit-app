@@ -236,7 +236,7 @@ export default function RosterScreen({
             hitSlop={8}
             style={({ pressed }) => [styles.tmplBtn, pressed && styles.dim]}
           >
-            <Text style={styles.tmplBtnText}>Order</Text>
+            <Text style={styles.tmplBtnText}>Lineup</Text>
           </Pressable>
         ) : null}
         <Pressable

@@ -1,4 +1,4 @@
-// Share and Discard, side by side under the time they act on. Shared by the three
+// Share and Discard under the time they act on, as the two halves of one pill. Shared by the three
 // timing screens.
 //
 // DISCARD BELONGS TO THE TIME ABOVE IT. The discard window is app-wide and moves to the
@@ -14,7 +14,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { usePendingRun } from '../runs/PendingRunProvider';
 import { describe } from '../runs/pending';
 import { shareText } from '../share';
-import { DESTRUCTIVE, DESTRUCTIVE_EDGE, DESTRUCTIVE_FILL, MUTED } from '../theme';
+import { DESTRUCTIVE, INK, LINE, MUTED, SURFACE } from '../theme';
 
 export function RunActions({
   runId,
@@ -38,12 +38,12 @@ export function RunActions({
   const mine = runId != null && state.pending?.runId === runId ? state.pending : null;
   if (!share && !mine) return null;
   return (
-    <View style={styles.row}>
+    <View style={styles.pill}>
       {share ? (
         <Pressable
           onPress={() => void shareText(share)}
           accessibilityRole="button"
-          style={({ pressed }) => [styles.btn, pressed && styles.dim]}
+          style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
         >
           <Text style={styles.shareText}>Share</Text>
         </Pressable>
@@ -56,7 +56,7 @@ export function RunActions({
           }}
           accessibilityRole="button"
           accessibilityLabel={`Discard ${describe(mine)}`}
-          style={({ pressed }) => [styles.btn, styles.btnDiscard, pressed && styles.dim]}
+          style={({ pressed }) => [styles.btn, share != null && styles.divider, pressed && styles.pressed]}
         >
           <Text style={styles.discardText}>Discard</Text>
         </Pressable>
@@ -66,22 +66,24 @@ export function RunActions({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'center', gap: 12, marginTop: 18 },
+  pill: {
+    flexDirection: 'row',
+    alignSelf: 'center',
+    marginTop: 20,
+    borderRadius: 24,
+    backgroundColor: SURFACE,
+    overflow: 'hidden',
+  },
   // 48pt: a mid-rep control, pressed one-handed outdoors and sometimes gloved.
   btn: {
     minHeight: 48,
-    minWidth: 116,
-    paddingHorizontal: 20,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#374151',
-    backgroundColor: '#1f2937',
+    width: 120,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnDiscard: { borderColor: DESTRUCTIVE_EDGE, backgroundColor: DESTRUCTIVE_FILL },
-  shareText: { color: '#e2e8f0', fontSize: 15, fontWeight: '700' },
-  discardText: { color: DESTRUCTIVE, fontSize: 15, fontWeight: '700' },
-  done: { color: MUTED, fontSize: 15, fontWeight: '700', marginTop: 18, textAlign: 'center' },
-  dim: { opacity: 0.6 },
+  divider: { borderLeftWidth: 1, borderLeftColor: LINE },
+  pressed: { backgroundColor: LINE },
+  shareText: { color: INK, fontSize: 16, fontWeight: '600' },
+  discardText: { color: DESTRUCTIVE, fontSize: 16, fontWeight: '600' },
+  done: { color: MUTED, fontSize: 15, fontWeight: '700', marginTop: 20, textAlign: 'center' },
 });

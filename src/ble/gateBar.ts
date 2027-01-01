@@ -44,7 +44,7 @@ export function gateStatus({
 export function gateHelp(input: Parameters<typeof gateStatus>[0]): string | null {
   const { link, phase, gates } = input;
   if (gateStatus(input).tone === 'ready') return null;
-  if (link === 'idle') return 'Tap Connect above.';
+  if (link === 'idle') return 'Choose a set to connect.';
   if (link !== 'connected') return 'Waiting for the gate…';
   const lost = gates.find((g) => g.lost)?.role;
   if (phase === 'partial' && lost) return `Check that the ${lost} gate is on and close enough.`;
@@ -52,4 +52,14 @@ export function gateHelp(input: Parameters<typeof gateStatus>[0]): string | null
   if (phase === 'error') return 'Tap Retry above.';
   if (phase === 'ready') return 'The gates are still syncing. A run now may not be saved.';
   return 'Setting up gates…';
+}
+
+/** A run is being timed and the gate it finishes at has gone quiet. It may still come back,
+ *  so the run is not ended. */
+export function lostFinishNote(
+  gates: readonly { id: number | null; role: string | null; lost?: boolean }[],
+  finishGateId: number,
+): string | null {
+  const g = gates.find((x) => x.id === finishGateId && x.lost);
+  return g ? `Connection to the ${g.role === 'start' ? 'start' : 'finish'} gate lost. This run may not be timed.` : null;
 }

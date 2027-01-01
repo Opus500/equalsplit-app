@@ -335,7 +335,7 @@ an external change can't leave it pointing at a different person.
 
 | | live lineup | template |
 |---|---|---|
-| reached from | Roster ▸ **Order** | Templates ▸ **Order** |
+| reached from | Roster ▸ **Lineup** | Templates ▸ **Order** |
 | each move | persists immediately via `RosterProvider.moveInQueue` | edits a local array |
 | written | every move | on Done, only if changed |
 | cursor | shown as **UP**, tracks the athlete | n/a |

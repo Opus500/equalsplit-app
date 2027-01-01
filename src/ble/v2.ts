@@ -369,13 +369,16 @@ export type V2Run = {
   finishAtMs: number;
 };
 
-/** Nobody covers a gate-to-gate distance in under 0.1 s. A smaller (or negative) split
- *  is two beams tripped together, or a gate whose clock restarted — shown as withheld,
- *  never stored, because a false 0.05 s would sit in the history as a record forever
- *  (docs/BLE-CONTRACT.md §12, "near-simultaneous edges"). */
+/** Nobody covers a gate-to-gate distance in under 0.1 s: that is two beams tripped together.
+ *  It is SAVED, but marked to be checked and kept out of bests (src/runs/flags.ts). */
 export const MIN_SPLIT_MS = 100;
-export function isPlausibleSplit(splitMs: number): boolean {
-  return Number.isFinite(splitMs) && splitMs >= MIN_SPLIT_MS;
+/** Two beams broken together can come out a hair backwards. Further back than this, a gate's
+ *  clock restarted mid-run and there is no true time. Same limit as saSameClock in gate-g2. */
+export const SAME_MOMENT_MS = 50;
+export type SplitCheck = 'ok' | 'check' | 'no-sync';
+export function judgeSplit(splitMs: number): SplitCheck {
+  if (!Number.isFinite(splitMs) || splitMs <= -SAME_MOMENT_MS) return 'no-sync';
+  return splitMs >= MIN_SPLIT_MS ? 'ok' : 'check';
 }
 
 export type V2EngineState = 'idle' | 'armed' | 'running';
@@ -461,7 +464,7 @@ export class V2RunEngine {
 }
 
 // ---------------------------------------------------------------------------
-// Standalone-run observer (APP-OWNED) — logs a gate's own B1 Mode-1 run
+// Runs started with a gate's own button (APP-OWNED)
 // ---------------------------------------------------------------------------
 
 export type StandaloneRun = {
@@ -477,24 +480,39 @@ export type StandaloneRun = {
 
 export type StandaloneState = 'idle' | 'armed' | 'running';
 
+/** The gate ignores a second press this soon (SA_BTN_LOCK_MS). */
+const PRESS_LOCK_MS = 500;
+/** The gate gives up on a run with no finish after 30 s (standaloneTimeoutMs), plus slack. */
+const GATE_RUN_MAX_MS = 31000;
+/** How long a gate that cannot report its state (a3) is believed to be armed. */
+const ARMED_MAX_MS = 5 * 60 * 1000;
+/** A gate has to go on saying "not timing" for this long before it is believed. */
+const IDLE_REPORT_MS = 1000;
+
 /**
- * Reconstructs a STANDALONE Mode-1 run (B1 pressed on the gate, no app arming)
- * from the raw event stream, so a gate-run made while the phone is connected can
- * still be logged. It mirrors the firmware's standalone pairing EXACTLY (gate.ino
- * `saOnEvent`): the first BEAM_BREAK after the trigger is the start (whichever
- * gate), the first break from the OTHER gate is the finish, and
- * `split = round(sdiff32/1000)`. Same gate-clock micros + same rounding, so the
- * log matches the gate's own OLED result to the millisecond.
+ * Follows the run a GATE is timing for itself, so it can be saved without anyone asking.
+ * The pairing is the firmware's (`saOnEvent`): first break after the press starts it, first
+ * break on the OTHER gate finishes it, same clock, same rounding, so the saved time is the
+ * one on the gate's display.
  *
- * CAVEAT (why the provider keeps this OPT-IN, default OFF): B1 and B2 emit the
- * SAME BUTTON_PRESS (flags 0), so the app cannot distinguish a Mode-1 arm from a
- * Mode-2 press — a Mode-2 standalone would be mis-reconstructed as its gate→gate
- * leg. The provider only ARMS this when both app engines are idle (so it never
- * shadows an app-driven run) and drops a stale arm after a timeout window.
+ * EVERY PRESS SENDS THE SAME MESSAGE, and most of them do not start a run: one dismisses a
+ * result, one cancels. Saving is always on, so treating each press as a start would save a
+ * "run" whenever someone pressed the button to clear the display and then walked back
+ * through both gates. So this follows what the gate does with each press. Where it cannot
+ * know (a cancel looks like a second try), it leans towards saving.
+ *
+ * Button 1 and button 2 look the same on this firmware, so a button 2 run is saved as its
+ * gate-to-gate part.
  */
 export class StandaloneObserver {
   state: StandaloneState = 'idle';
   private synced = new Map<number, boolean>();
+  /** the gate whose button armed it */
+  private owner = 0;
+  /** gates still showing a result: their next press only dismisses it */
+  private showing = new Set<number>();
+  private actedAt = -Infinity;
+  private idleSince: number | null = null;
   private startGateId = 0;
   private startUs = 0;
   private startAtMs = 0;
@@ -504,51 +522,74 @@ export class StandaloneObserver {
     this.synced.set(gateId, synced);
   }
 
-  /** A BUTTON_PRESS arrived and the provider decided to observe. Re-arms on each
-   *  trigger (most recent wins), matching the gate re-arming its own state. */
-  arm(): void {
+  press(gateId: number, atMs: number): void {
+    if (atMs - this.actedAt < PRESS_LOCK_MS) return;
+    this.actedAt = atMs;
+    this.idleSince = null;
+    if (this.showing.delete(gateId)) return;
+    if (this.state === 'running' && atMs - this.startAtMs <= GATE_RUN_MAX_MS) {
+      if (gateId === this.owner) this.state = 'idle'; // the gate takes it as "cancel"
+      return;
+    }
+    this.owner = gateId;
     this.state = 'armed';
   }
 
+  /** GATE_INFO from a g2 gate: is it timing a run of its own? Ends one it gave up on. */
+  gateSays(gateId: number, timing: boolean, atMs: number): void {
+    if (this.state === 'idle' || gateId !== this.owner) return;
+    if (timing) this.idleSince = null;
+    else if (this.idleSince === null) this.idleSince = atMs;
+    else if (atMs - this.idleSince >= IDLE_REPORT_MS) this.reset();
+  }
+
+  /** Another run has the gates. What their displays show does not change. */
   reset(): void {
     this.state = 'idle';
+    this.idleSince = null;
+  }
+
+  /** The link ended, or a gate restarted: nothing is known about the displays either. */
+  forget(): void {
+    this.reset();
+    this.showing.clear();
+    this.actedAt = -Infinity;
   }
 
   /** Feed one BEAM edge. Returns a completed run if this finished one (also onRun).
-   *  Requires the start and finish to be DISTINCT gate ids, so it self-guards to
-   *  a brought-up session (unassigned gates are both id 0 → never completes). */
-  onBeam(
-    edge: 'break' | 'clear',
-    gateId: number,
-    micros: number,
-    atMs: number,
-  ): StandaloneRun | null {
-    if (edge !== 'break') return null; // clears are run-irrelevant (matches firmware)
+   *  Unassigned gates are both id 0, so nothing completes before they have ids. */
+  onBeam(edge: 'break' | 'clear', gateId: number, micros: number, atMs: number): StandaloneRun | null {
+    if (edge !== 'break') return null;
     if (this.state === 'armed') {
+      if (atMs - this.actedAt > ARMED_MAX_MS) {
+        this.reset();
+        return null;
+      }
       this.startGateId = gateId;
       this.startUs = micros;
       this.startAtMs = atMs;
       this.state = 'running';
       return null;
     }
-    if (this.state === 'running' && gateId !== this.startGateId) {
-      const run: StandaloneRun = {
-        startGateId: this.startGateId,
-        finishGateId: gateId,
-        startUs: this.startUs,
-        finishUs: micros,
-        splitMs: Math.round(sdiff32(micros, this.startUs) / 1000),
-        // Firmware only produces a standalone run when both gates are synced
-        // (SA_READY needs it), so trust that unless a status says otherwise.
-        synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(gateId) ?? true),
-        startAtMs: this.startAtMs,
-        finishAtMs: atMs,
-      };
-      this.state = 'idle';
-      this.onRun?.(run);
-      return run;
-    }
-    return null;
+    if (this.state !== 'running' || gateId === this.startGateId) return null;
+    const splitMs = Math.round(sdiff32(micros, this.startUs) / 1000);
+    this.reset();
+    if (splitMs > GATE_RUN_MAX_MS) return null; // the gate timed out first
+    this.showing.add(this.owner);
+    const run: StandaloneRun = {
+      startGateId: this.startGateId,
+      finishGateId: gateId,
+      startUs: this.startUs,
+      finishUs: micros,
+      splitMs,
+      // The gate only times a run of its own when both are synced, so trust that unless a
+      // status says otherwise.
+      synced: (this.synced.get(this.startGateId) ?? true) && (this.synced.get(gateId) ?? true),
+      startAtMs: this.startAtMs,
+      finishAtMs: atMs,
+    };
+    this.onRun?.(run);
+    return run;
   }
 }
 

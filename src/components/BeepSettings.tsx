@@ -1,7 +1,7 @@
 // The gate's sounds (v3 boards, gate-g2-b8 on): a plain list of what beeps and when.
 //
 // Each row says what it sounds like and plays it. Tapping a row opens it in place: how many
-// beeps, how long, how high, in words. The exact numbers are under "Fine tune".
+// beeps, how long, how high, in words.
 // A change is saved on every connected gate at once. Play sends what is on screen, so it can
 // be judged before the save has come back.
 
@@ -9,11 +9,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
-  BEEP_EVENTS, BEEP_LIMITS, LENGTH_STEPS, PITCH_STEPS, describeSound, sameSound, stepOf, type BeepSound,
+  BEEP_EVENTS, LENGTH_STEPS, PITCH_STEPS, describeSound, sameSound, stepOf, type BeepSound,
 } from '../ble/beepSettings';
 import { useV2 } from '../ble/V2Provider';
 import { CAUTION, INK_BRIGHT, INTERACTIVE, INTERACTIVE_FILL, LINE, MUTED } from '../theme';
-import { StepSlider } from './StepSlider';
 
 type Status = { text: string; bad?: boolean } | null;
 
@@ -22,7 +21,6 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
   const { requestBeepSounds, beepSounds, beepGateIds, connected } = v2;
   /** The row that is open, or null. */
   const [open, setOpen] = useState<number | null>(null);
-  const [fine, setFine] = useState(false);
   /** What the coach has just chosen for the open row, until the gates report it. */
   const [draft, setDraft] = useState<BeepSound | null>(null);
   const [status, setStatus] = useState<Status>(null);
@@ -44,7 +42,6 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
   const toggle = (e: number) => {
     saveSeq.current += 1; // a save still coming back belongs to the row just left
     setOpen((cur) => (cur === e ? null : e));
-    setFine(false);
     setDraft(null);
     setStatus(null);
   };
@@ -117,18 +114,8 @@ export function BeepSettings({ disabled }: { disabled: boolean }) {
                 <Choices label="Pitch" disabled={locked} value={stepOf(PITCH_STEPS, shown.hz).value}
                   options={PITCH_STEPS} onPick={(hz) => set({ hz })} />
                 <View style={styles.links}>
-                  <Link label={fine ? 'Hide exact numbers' : 'Fine tune  ›'} disabled={false} onPress={() => setFine(!fine)} />
                   <Link label="Use default" disabled={locked || (!differ && sameSound(shown, ev.def))} onPress={() => void save(e, ev.def)} />
                 </View>
-                {fine ? (
-                  <>
-                    <StepSlider label="Exact length" unit=" ms" value={shown.ms} {...BEEP_LIMITS.ms} disabled={locked}
-                      onCommit={(ms) => set({ ms })} />
-                    <StepSlider label="Exact pitch" unit=" Hz" value={shown.hz} {...BEEP_LIMITS.hz} disabled={locked}
-                      onCommit={(hz) => set({ hz })} />
-                    <Text style={styles.sub}>Most buzzers are loudest near 2000 Hz.</Text>
-                  </>
-                ) : null}
                 {differ ? (
                   <Text style={styles.bad}>The two gates have different sounds here. Pick one to match them.</Text>
                 ) : null}
@@ -152,8 +139,7 @@ const missedText = (ids: number[]) =>
     ? 'Neither gate confirmed the change. Try again.'
     : `The ${ids[0] === 1 ? 'start' : 'finish'} gate did not confirm the change. Check it is on and try again.`;
 
-/** A row of choices. Tapping the one already chosen does nothing, so an exact value set
- *  under Fine tune is not rounded away by accident. */
+/** A row of choices; the nearest one to the gate's own value is lit. */
 function Choices({
   label, options, value, onPick, disabled,
 }: {
@@ -172,7 +158,7 @@ function Choices({
           return (
             <Pressable
               key={o.label}
-              onPress={() => (on ? undefined : onPick(o.value))}
+              onPress={() => onPick(o.value)}
               disabled={disabled}
               accessibilityRole="button"
               accessibilityLabel={`${label} ${o.label}`}
@@ -218,7 +204,7 @@ const styles = StyleSheet.create({
   choiceOn: { backgroundColor: INTERACTIVE_FILL },
   choiceText: { color: INTERACTIVE, fontSize: 14, fontWeight: '600' },
   choiceTextOn: { color: INK_BRIGHT, fontWeight: '700' },
-  links: { flexDirection: 'row', justifyContent: 'space-between' },
+  links: { flexDirection: 'row' },
   link: { minHeight: 46, justifyContent: 'center' },
   linkText: { color: INTERACTIVE, fontSize: 14, fontWeight: '700' },
   dim: { opacity: 0.5 },

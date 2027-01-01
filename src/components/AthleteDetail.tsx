@@ -648,7 +648,9 @@ export function AthleteDetailModal({
                         } not charted`
                       : null,
                     excluded > 0
-                      ? `${excluded} suspect or invalid run${excluded === 1 ? '' : 's'} excluded`
+                      ? `${excluded} run${excluded === 1 ? '' : 's'} marked “Check this time” or “Likely false start” ${
+                          excluded === 1 ? 'is' : 'are'
+                        } not counted`
                       : null,
                   ]
                     .filter(Boolean)

@@ -60,7 +60,7 @@ If the upload stops part way, repeat step 5 with `UploadSpeed=115200` added: `--
 2. The display shows `THIS` and `OTHER`, each with a battery and a percentage.
 3. Button 1, then walk through both beams: a time on both displays and two quiet beeps on both gates.
 4. Hold and release button 2, walk through both beams: a loud beep on release, then the same finish.
-5. Connect the app: a green dot and two battery levels (S and F) at the top. Time one run on the Timer.
+5. In the app, tap Choose set and pick it: a green dot and two battery levels (Start and Finish) at the top. Time one run on the Timer.
 6. Label both gates as a pair. New boards are on **Set 1** (question 12 in `QUESTIONS.md`).
 
 ## D. If it fails

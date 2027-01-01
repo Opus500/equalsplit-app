@@ -14,7 +14,6 @@ import {
 import { PermissionsAndroid, Platform } from 'react-native';
 import type { Device, Subscription } from 'react-native-ble-plx';
 
-import { getSetting, setSetting } from '../db/database';
 import {
   connect,
   heldGateConnections,
@@ -68,7 +67,8 @@ type GateContextValue = {
   gateStatus: GateStatus | null;
   lastResult: LastResult | null;
   scan: () => Promise<void>;
-  quickConnect: () => Promise<void>;
+  /** Drop any link the phone still holds that this app is not using, so the gate can be found. */
+  releaseHeld: () => Promise<void>;
   connectTo: (d: Device) => Promise<void>;
   disconnect: () => Promise<void>;
   arm1: () => Promise<void>;
@@ -204,7 +204,6 @@ export function GateProvider({ children }: { children: ReactNode }) {
       deviceRef.current = d;
       setDevice(d);
       setStatus('connected');
-      setSetting('last_gate_id', d.id).catch(() => {}); // sticky bridge (see quickConnect)
 
       disconnectSub.current = manager.onDeviceDisconnected(d.id, () => {
         handleDrop();
@@ -343,68 +342,15 @@ export function GateProvider({ children }: { children: ReactNode }) {
     }, 12000);
   }, []);
 
-  // One-tap: scan and auto-connect to the first gate that advertises the service.
-  // Adopts an OS-held connection FIRST: after a timed-out connect the native
-  // stack can complete the link late — the gate honors it and stops advertising,
-  // so a scan would find nothing (the "needs an app restart" wedge).
-  const quickConnect = useCallback(async () => {
-    if (!(await ensureAndroidPermissions())) return;
-    // Cancel, a second tap or another choice makes this scan stale: it may then neither
-    // connect nor report that it found nothing.
-    const seq = ++linkSeq.current;
-    const stale = () => linkSeq.current !== seq;
-    setFailure(null);
-    setStatus('scanning');
-    const held = await heldGateConnections();
-    if (stale()) return;
-    if (held.length) {
-      connectTo(held[0]);
-      return;
-    }
-    // Sticky bridge: with multiple SETS powered, every gate advertises the same
-    // service — first-found could be the OTHER set's bridge, and the session
-    // would then (correctly, per the membership filter) show only that set.
-    // Prefer the last-connected gate for a short window before settling.
-    const storedId = await getSetting('last_gate_id').catch(() => null);
-    if (stale()) return;
-    let firstSeen: Device | null = null;
-    let claimed = false;
-    const claim = (d: Device) => {
-      if (claimed || stale()) return;
-      claimed = true;
-      connectTo(d);
-    };
-    scanForGate(
-      (d) => {
-        if (claimed) return;
-        if (storedId && d.id === storedId) {
-          claim(d); // our usual bridge answered — take it immediately
-          return;
-        }
-        if (!firstSeen) {
-          firstSeen = d;
-          // no remembered bridge: take the first answer now; otherwise give the
-          // remembered one a moment to answer before settling for another set's gate
-          setTimeout(() => {
-            if (!claimed && firstSeen) claim(firstSeen);
-          }, storedId ? 1200 : 0);
-        }
-      },
-      () => {
-        if (stale()) return;
-        stopScan(); // make sure the native scanner is really released on error
-        setStatus('idle');
-      },
-    );
-    if (scanTimer.current) clearTimeout(scanTimer.current);
-    scanTimer.current = setTimeout(() => {
-      if (!claimed && !stale()) {
-        stopScan();
-        setFailure('none-found');
-        setStatus((s) => (s === 'scanning' ? 'idle' : s));
-      }
-    }, 12000);
-  }, [connectTo]);
+  // iOS can finish a connect after we gave up on it. The gate honours that link and stops
+  // advertising, so the set list would not find it until the app was restarted. Called as
+  // the list opens with nothing connected: let go of any such link, and it advertises again.
+  const releaseHeld = useCallback(async () => {
+    const seq = linkSeq.current;
+    const held = await heldGateConnections().catch(() => []);
+    if (linkSeq.current !== seq || deviceRef.current) return; // a choice was made meanwhile
+    for (const d of held) d.cancelConnection().catch(() => {});
+  }, []);
 
   const disconnect = useCallback(async () => {
     intentionalRef.current = true; // stop any auto-reconnect loop
@@ -580,7 +526,7 @@ export function GateProvider({ children }: { children: ReactNode }) {
     gateStatus,
     lastResult,
     scan,
-    quickConnect,
+    releaseHeld,
     connectTo,
     disconnect,
     arm1,

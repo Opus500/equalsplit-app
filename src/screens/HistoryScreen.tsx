@@ -46,6 +46,7 @@ import {
   exportClipToCameraRoll,
   shareClip,
 } from '../video/clips';
+import { runFlag } from '../runs/flags';
 import { effectiveRunDate, isBackdated } from '../runs/rundate';
 import { runShareLine, sessionShareText, shareText } from '../share';
 import {
@@ -298,6 +299,7 @@ export default function HistoryScreen({
                         athleteName: resolvedAthlete(r).name,
                         drillType: resolvedDrill(r).name,
                         totalMs: r.total_ms,
+                        flag: runFlag(r.status, r.raw_json),
                       })),
                   ),
                 )
@@ -392,6 +394,9 @@ export default function HistoryScreen({
                     )}
                   </View>
                 ) : null}
+                {runFlag(item.status, item.raw_json) ? (
+                  <Text style={styles.flagTag}>{runFlag(item.status, item.raw_json)}</Text>
+                ) : null}
                 {handStarted ? <Text style={styles.handTag}>hand-started</Text> : null}
                 {buzzerStart ? <Text style={styles.handTag}>buzzer start</Text> : null}
                 {/* FLAGGED, not re-grouped. A session is a record of an afternoon,
@@ -443,7 +448,12 @@ export default function HistoryScreen({
                 <Pressable
                   onPress={() =>
                     shareText(
-                      runShareLine(resolvedAthlete(item).name, resolvedDrill(item).name, item.total_ms),
+                      runShareLine(
+                        resolvedAthlete(item).name,
+                        resolvedDrill(item).name,
+                        item.total_ms,
+                        runFlag(item.status, item.raw_json),
+                      ),
                     )
                   }
                   style={styles.rowIcon}
@@ -780,6 +790,7 @@ function RenameModal({
 }
 
 const styles = StyleSheet.create({
+  flagTag: { color: CAUTION, fontSize: 11, fontWeight: '700', marginRight: 4 },
   handTag: { color: METHOD, fontSize: 9, fontWeight: '800', marginRight: 4 },
   repToggle: { paddingVertical: 7, paddingHorizontal: 14, marginTop: -4 },
   repToggleText: { color: '#94a3b8', fontSize: 11, fontWeight: '700' },

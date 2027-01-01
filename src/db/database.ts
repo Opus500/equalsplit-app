@@ -412,7 +412,7 @@ export type RunRow = {
   athlete_archived_at: number | null;
 };
 
-/** Today's runs, oldest first: the session being saved into now. */
+/** Today's runs, newest first: the session being saved into now. */
 export async function getTodayRuns(): Promise<RunRow[]> {
   const db = await getDb();
   const s = await db.getFirstAsync<{ id: string }>('SELECT id FROM sessions WHERE name = ?', [localDayString()]);

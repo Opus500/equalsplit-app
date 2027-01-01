@@ -15,11 +15,11 @@
 // With the prop absent both screens behave exactly as before — the property
 // scripts/verify-catalog.mjs block 1 exists to prove.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DRILL_CATALOG, entryFor, kindFor } from '../ble/catalog';
-import { SetControl } from '../components/SetControl';
+import { SetControl, type SetControlHandle } from '../components/SetControl';
 import DrillsScreen from './DrillsScreen';
 import RepeatsScreen from './RepeatsScreen';
 import {
@@ -32,6 +32,8 @@ export default function DrillsTab() {
   const { insets, wide, landscape } = useLayout();
   const [key, setKey] = useState<string>(DRILL_CATALOG[0]!.key);
   const [picking, setPicking] = useState(false);
+  const setsRef = useRef<SetControlHandle>(null);
+  const chooseSet = () => setsRef.current?.chooseSet();
   const active = useMemo(() => entryFor(key) ?? DRILL_CATALOG[0]!, [key]);
   const kind = kindFor(active.key);
 
@@ -62,18 +64,20 @@ export default function DrillsTab() {
     // scaling happens inside the screens, where the numbers are.
     <View style={[styles.root, wide && !landscape && styles.rootWide, wide && landscape && styles.rootLand]}>
       <View style={[styles.pinned, { paddingTop: topPad(insets, 2) }]}>
-        <SetControl />
+        <SetControl ref={setsRef} />
       </View>
 
       <View style={styles.body}>
         <View style={[styles.fill, kind !== 'counted' && styles.hidden]}>
           <DrillsScreen
+            onChooseSet={chooseSet}
             selectedKey={kind === 'counted' ? active.key : undefined}
             header={kind === 'counted' ? dropdown : undefined}
           />
         </View>
         <View style={[styles.fill, kind !== 'repeat' && styles.hidden]}>
           <RepeatsScreen
+            onChooseSet={chooseSet}
             selectedKey={kind === 'repeat' ? active.key : undefined}
             header={kind === 'repeat' ? dropdown : undefined}
           />

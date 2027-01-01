@@ -468,14 +468,24 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     check('no screen has a second status line, or a ping',
       ['DrillsScreen.tsx', 'TimerScreen.tsx', 'RepeatsScreen.tsx'].filter((f) =>
         /SessionLine|sessionLabel|Both gates ready|ping/.test(code(join(SRC, 'screens', f)))), []);
-    truthy('Retry, Connect and Cancel stay on the line',
-      /onPress=\{v2\.bringUp\}/.test(bar) && /onPress=\{gate\.quickConnect\}/.test(bar) && /onPress=\{gate\.disconnect\}/.test(bar));
+    truthy('Retry and Cancel stay on the line',
+      /onPress=\{v2\.bringUp\}/.test(bar) && /onPress=\{gate\.disconnect\}/.test(bar));
     truthy('the menu button is there, 48pt, and opens the menu',
-      /accessibilityLabel="Gate options"/.test(bar) && /menuBtn: \{ minWidth: 48, minHeight: 48/.test(bar) && /setView\(connected \? 'menu' : 'sets'\);[\s\S]{0,80}setOpen\(true\)/.test(bar));
+      /accessibilityLabel="Gate options"/.test(bar) && /menuBtn: \{ minWidth: 48, minHeight: 48/.test(bar) && /if \(!connected\) openSets\(\);[\s\S]{0,120}setView\('menu'\);\s*setOpen\(true\)/.test(bar));
     truthy('Choose set is in it', /onPress=\{onChooseSet\}[\s\S]{0,160}Choose set</.test(bar) && /onChooseSet=\{\(\) => setView\('sets'\)\}/.test(bar));
     truthy('and Disconnect', /onPress=\{onDisconnect\}[\s\S]{0,160}Disconnect</.test(bar) && /onDisconnect=\{\(\) => \{\s*setOpen\(false\);\s*gate\.disconnect\(\);/.test(bar));
     check('in one modal, so the set list never presents over a closing menu', (bar.match(/<Modal /g) || []).length, 1);
-    for (const f of ['screens/DrillsTab.tsx', 'screens/TimerScreen.tsx']) truthy(`${f} shows the bar`, /<SetControl \/>/.test(code(join(SRC, f))));
+    for (const f of ['screens/DrillsTab.tsx', 'screens/TimerScreen.tsx']) truthy(`${f} shows the bar`, /<SetControl ref=\{setsRef\} \/>/.test(code(join(SRC, f))));
+    // NOTHING CONNECTS TO A SET THE COACH DID NOT PICK: another set may be on nearby.
+    check('no default set to connect to', ['ble/GateProvider.tsx', 'components/SetControl.tsx'].filter((f) => /quickConnect|last_gate_id/.test(code(join(SRC, f)))), []);
+    truthy('the big button opens the set list', /ref, \(\) => \(\{ chooseSet: openSets \}\)/.test(bar));
+    for (const f of ['TimerScreen.tsx', 'DrillsScreen.tsx', 'RepeatsScreen.tsx']) {
+      const src = code(join(SRC, 'screens', f));
+      truthy(`${f}: with nothing connected the main button is Choose set`,
+        /const noGate = gate\.status === 'idle';/.test(src) && /noGate \? \([\s\S]{0,500}setsRef\.current\?\.chooseSet\(\)[\s\S]{0,400}disabled=\{!gate\.adapterOn\}|noGate \? \([\s\S]{0,200}label="Choose set"/.test(src) && /Choose set/.test(src));
+    }
+    const tabSrc = code(join(SRC, 'screens', 'DrillsTab.tsx'));
+    check('Modes hands its set list to both kinds of screen', (tabSrc.match(/onChooseSet=\{chooseSet\}/g) || []).length, 2);
   }
 
   // THE TIME IS ON SCREEN ONCE, with Share and Discard under it. The JUST RECORDED row was
@@ -488,7 +498,7 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     for (const f of ['TimerScreen.tsx', 'DrillsScreen.tsx', 'RepeatsScreen.tsx']) {
       const src = code(join(SRC, 'screens', f));
       truthy(`${f}: Share and Discard sit under the time`, src.indexOf('styles.timer') > 0 && src.indexOf('<RunActions') > src.indexOf('styles.timer'));
-      truthy(`${f}: a discarded time leaves the screen`, /onDiscard=\{\(\) => \{\s*setDiscarded\(true\);\s*set(LiveMs\(0|LastRep\(null)\);/.test(src));
+      truthy(`${f}: a discarded time leaves the screen`, /onDiscard=\{\(\) => \{\s*setDiscarded\(true\);\s*set(LiveMs\(0|LastRep\(null|Shown\(null)\);/.test(src));
       check(`${f}: no JUST RECORDED row, no "saved" line`, /DiscardBar|JUST RECORDED|setDbg\(`saved|tap Run again/.test(src), false);
       truthy(`${f}: still offers the discard window after a save`, /\.then\(\(runId\) => \{[\s\S]*offerRun\(\{\s*runId/.test(src));
     }
@@ -781,7 +791,8 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     // The session line, not a protocol state name, is what the Timer says about
     // the gates — the same words as Modes.
     check('the Timer prints no protocol state name', /STATE_NAME/.test(timerCode), false);
-    truthy('the idle hint says what to press', /'Tap Arm gate when the athlete is ready\.'/.test(timerCode));
+    // The button says what to tap, so nothing repeats it above.
+    check('no line that repeats the button', ['TimerScreen.tsx', 'DrillsScreen.tsx'].filter((f) => /Tap Arm gate|Arm when the athlete/.test(code(join(SRC, 'screens', f)))), []);
     // The Lab is the recovery tool for a stranded gate. A coach is never sent there.
     truthy('the recovery pointer is dev-only', /if \(help\) return devMode && phase === 'partial' \? `\$\{help\} Or use Diagnostics → v2 Lab\.` : help;/.test(timerCode));
     check('and the shared words never point at the Lab', /Lab|Diagnostics/.test(code(join(SRC, 'ble', 'gateBar.ts'))), false);
@@ -817,24 +828,8 @@ console.log('\n5. WHAT A COACH MEETS, AND WHAT A REVIEWER MUST NOT');
     truthy('a hand-started run says so in a word a coach uses', /styles\.handTag\}>hand-started</.test(hist));
 
     const settingsCode = code(join(SRC, 'screens', 'SettingsScreen.tsx'));
-    const coachSection = settingsCode.slice(
-      settingsCode.indexOf('<Section title="Runs started at the gate">'),
-      settingsCode.indexOf('</Section>', settingsCode.indexOf('<Section title="Runs started at the gate">')),
-    );
-    truthy('the coach-visible Settings section exists', coachSection.length > 100);
-    // WHAT IS ALWAYS ON SCREEN: the switch label and the one-line note. The sheet
-    // body is allowed the full account, so it is excluded — and a first draft of
-    // this guard checked only the text before <NoteWithMore, which is the label and
-    // nothing else, and let a mutation of the note itself through.
-    const visible = [
-      (coachSection.match(/<Text style=\{styles\.devLabel\}>([\s\S]*?)<\/Text>/) || [])[1] || '',
-      (coachSection.match(/note="([^"]*)"/) || [])[1] || '',
-    ].join(' ');
-    truthy('with a label and a note to read', visible.length > 60);
-    for (const ours of ['B1', 'B2', 'Mode-1', 'Mode-2', 'event stream', 'app-armed']) {
-      check(`and neither says "${ours}"`, visible.includes(ours), false);
-    }
-    truthy('while the sheet keeps the two-button caveat', /cannot tell the app which of its two buttons/.test(coachSection));
+    // Runs started with a gate's own button are always saved, so there is nothing to switch on.
+    check('no switch for button-started runs', ['screens/SettingsScreen.tsx', 'settings/SettingsProvider.tsx', 'ble/V2Provider.tsx'].filter((f) => /logStandalone|Runs started at the gate/.test(code(join(SRC, f)))), []);
     check('About does not name the radio protocol', /ESP-NOW/.test(settingsCode), false);
     truthy('but still says the phone is out of the timing path', /phone is never in the timing path/.test(settingsCode));
 
@@ -1032,8 +1027,8 @@ console.log('\n7. A GATE SHOWS ONLY WHAT IT HAS, AND THE SENSORS RUN AT 250 Hz W
     !/afterSensorsReady\(\(\) => armRestRep/.test(prov));
   // Start-signal runs are ordinary Timer runs with a buzzer-start tag.
   const timerSave = code(join(SRC, 'screens', 'TimerScreen.tsx'));
-  const sigSave = timerSave.slice(timerSave.indexOf("engine: 'start-signal'") - 200, timerSave.indexOf("engine: 'start-signal'"));
-  truthy('a start-signal run is saved as mode 1', /mode: 1,/.test(sigSave));
+  truthy('a start-signal run is saved as mode 1, through the same save as any other',
+    /mode: 1,/.test(timerSave) && (timerSave.match(/saveRun\(\{/g) || []).length === 1);
   truthy('marked buzzer start', /startSource: 'buzzer'/.test(timerSave));
   truthy('and History shows the tag', /styles\.handTag\}>buzzer start</.test(code(join(SRC, 'screens', 'HistoryScreen.tsx'))));
 

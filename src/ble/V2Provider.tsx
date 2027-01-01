@@ -21,14 +21,13 @@ import {
 } from 'react';
 
 import { useGate } from './GateProvider';
-import { useSettings } from '../settings/SettingsProvider';
 import { Evt } from './constants';
 import { Alert } from 'react-native';
 
 import { sendV2Frame } from './bleClient';
 import {
   parseV2Frame,
-  isPlausibleSplit,
+  judgeSplit,
   V2RunEngine,
   StandaloneObserver,
   buildAssignIds,
@@ -85,6 +84,7 @@ import {
   CAP2_BUZZER,
   GI_BUZZER_ON,
   GI_LOW_BATT,
+  GI_SA_ACTIVE,
 } from './v2constants';
 import { runBringUp as bringUpSession } from './bringup';
 import { GateBeeps } from './gateBeeps';
@@ -218,8 +218,7 @@ export type V2ContextValue = {
    *  'arriving and being rejected', and names which rejection. */
   repeatDiag: RepeatDiag;
   clearLastRepSet: () => void;
-  /** Most recent reconstructed standalone (B1) run — only produced when the
-   *  logStandalone setting is on. The screen that owns saving reads this. */
+  /** The last run started with a gate's own button. Already saved by the provider. */
   lastStandaloneRun: StandaloneRun | null;
   /** g1 sets (SETS-G1 §4): persist SET_NUMBER on both gates, confirm via
    *  STATUS_REPLY reboot_pending, then instruct a power-cycle. In RECOVERY
@@ -272,18 +271,12 @@ const V2Context = createContext<V2ContextValue | null>(null);
 
 export function V2Provider({ children }: { children: ReactNode }) {
   const gate = useGate();
-  const { logStandalone } = useSettings();
   const engineRef = useRef(new V2RunEngine(START_ID, FINISH_ID));
   const drillRef = useRef(new DrillEngine(DRILL_L_DRILL));
   const repeatRef = useRef(new RepeatEngine(REPEAT_CONTINUOUS));
   const restRef = useRef(new RestRepEngine(REPEAT_REST));
   const observerRef = useRef(new StandaloneObserver());
   const signalRef = useRef(new StartSignalEngine(START_ID, FINISH_ID));
-  // Live mirror of the opt-in flag so the event-stream closure reads it fresh.
-  const logStandaloneRef = useRef(logStandalone);
-  logStandaloneRef.current = logStandalone;
-  // Drops a standalone-observer arm that never completes (stray B1, no run).
-  const saTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [activeCount, setActiveCount] = useState(0);
   const active = activeCount > 0;
@@ -504,8 +497,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     repeat.onOpen = () => setRepeatState(repeat.state);
     repeat.onInterval = (interval, count) => pushLog(`lap ${count}: ${interval.ms}ms`);
 
-    // Standalone (B1) observer — passive; only arms on a button press when opted
-    // in and all app engines are idle (see the 'button' case below).
+    // Runs started with a gate's own button: always saved, while the phone is connected.
     const observer = observerRef.current;
     observer.onRun = (run) => {
       setLastStandaloneRun(run);
@@ -513,8 +505,9 @@ export function V2Provider({ children }: { children: ReactNode }) {
         pushLog(`standalone run withheld (gates not synced)`);
         return;
       }
-      if (!isPlausibleSplit(run.splitMs)) {
-        pushLog(`standalone ${run.splitMs}ms is not a real run — not saved`);
+      const judged = judgeSplit(run.splitMs);
+      if (judged === 'no-sync') {
+        pushLog(`standalone ${run.splitMs}ms: a gate restarted mid-run, no true time`);
         return;
       }
       // Saved centrally (not per-screen): a B1 run can happen on any tab. Mode 1,
@@ -527,10 +520,10 @@ export function V2Provider({ children }: { children: ReactNode }) {
       pushLog(`standalone run: ${run.splitMs}ms (gate ${run.startGateId}→${run.finishGateId})`);
       saveRun({
         mode: 1,
-        totalMs: run.splitMs,
+        totalMs: Math.max(0, run.splitMs),
         split1Ms: 0,
         split2Ms: 0,
-        status: 'valid',
+        status: judged === 'ok' ? 'valid' : 'suspect',
         rawJson: JSON.stringify({
           engine: 'v2',
           source: 'standalone',
@@ -616,6 +609,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         case 'gateInfo':
           if (f.gateId) {
             hwHeardRef.current[f.gateId] = perfNow();
+            observer.gateSays(f.gateId, (f.hw.flags & GI_SA_ACTIVE) !== 0, atMs);
             setHw((prev) => ({ ...prev, [f.gateId]: f.hw }));
             if (f.beep) {
               const { event, sound } = f.beep;
@@ -675,20 +669,15 @@ export function V2Provider({ children }: { children: ReactNode }) {
           }
           break;
         case 'button':
-          // A gate button (B1/B2) was pressed. If opted in AND no app-driven run
-          // is active, observe a standalone Mode-1 run; re-arms on each press and
-          // self-drops after a window if no run completes (stray press).
+          // A gate button was pressed. A run the app is driving comes first.
           if (
-            logStandaloneRef.current &&
             engine.state === 'idle' &&
             drill.state === 'idle' &&
             repeat.state === 'idle' &&
             rest.state === 'idle' &&
             signalRef.current.state === 'idle'
           ) {
-            observer.arm();
-            if (saTimerRef.current) clearTimeout(saTimerRef.current);
-            saTimerRef.current = setTimeout(() => observer.reset(), 35000);
+            observer.press(f.gateId, atMs);
           }
           break;
         default:
@@ -853,8 +842,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
         // Drill + standalone engines reset on disconnect too (no latched state
         // survives a link loss); last results are kept for display, like Mode 1.
         drillRef.current.reset();
-        observerRef.current.reset();
-        if (saTimerRef.current) clearTimeout(saTimerRef.current);
+        observerRef.current.forget();
         setDrillState('idle');
         setDrillRunning(null);
         setDrillProgress(null);
@@ -900,6 +888,7 @@ export function V2Provider({ children }: { children: ReactNode }) {
     const giveIdsBack = (which: number[]) => {
       pushLog(`gate ${which.join(', ')} restarted — giving it its id back`);
       watchRef.current.restarted(which, perfNow());
+      observerRef.current.forget();
       const map = { ...idToMacRef.current };
       for (const id of Object.keys(map).map(Number)) {
         // Unsynced until it says otherwise: its clock may have restarted from zero.

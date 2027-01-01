@@ -65,8 +65,6 @@ for (const s of STARTS) {
   e.arm(); e.onBeamBreak(1, 0, 0);
   check('finish gate never confirmed synced: withheld', e.onBeamBreak(2, 2_000_000, 0).synced, false);
   check('not armed: a crossing does nothing', e.onBeamBreak(1, 0, 0), null);
-  check('splits under 0.1 s, zero and negative are not runs', [99, 0, -350, NaN].map(V.isPlausibleSplit), [false, false, false, false]);
-  check('0.1 s and up are', [100, 900, 60000].map(V.isPlausibleSplit), [true, true, true]);
 }
 
 console.log('\n3. L Drill and Shuttle');
@@ -199,6 +197,42 @@ const status = (caps, ...tail) => P(0x41, 1, 100, 0, 0xff, 0, 3, caps, ...tail);
   const b64 = (...b) => Buffer.from(b).toString('base64');
   check('the set in the advert', [b64(255, 255, 1), b64(255, 255, 3)].map(V.parseAdvSet), [1, 3]);
   check('anything else is "unknown", never a guess', [null, '', '!!', b64(255, 255), b64(255, 255, 0), b64(255, 255, 4), b64(76, 0, 2)].map(V.parseAdvSet), Array(7).fill(null));
+}
+
+{
+  const { runFlag } = await import('../src/runs/flags.ts');
+  check('which splits are ordinary, to be checked, or not a time at all', [4200, 100, 99, 52, 0, -49, -50, -3000, NaN].map(V.judgeSplit), ['ok', 'ok', 'check', 'check', 'check', 'check', 'no-sync', 'no-sync', 'no-sync']);
+  check('labels', [runFlag('valid', null), runFlag('suspect', null), runFlag('suspect', '{bad'), runFlag('suspect', '{"falseStart":true}'), runFlag('valid', '{"falseStart":true}')],
+    [null, 'Check this time', 'Check this time', 'Likely false start', null]);
+}
+{
+  // A gate's own runs, saved without being asked for. Seconds in, runs out.
+  const play = (...steps) => {
+    const o = new V.StandaloneObserver();
+    const out = [];
+    o.onRun = (r) => out.push(r.splitMs);
+    for (const [what, gate, s] of steps) {
+      if (what === 'press') o.press(gate, s * 1000);
+      else if (what === 'idle' || what === 'busy') o.gateSays(gate, what === 'busy', s * 1000);
+      else if (what === 'app') o.reset();
+      else if (what === 'gone') o.forget();
+      else o.onBeam('break', gate, (s * 1e6) >>> 0, s * 1000);
+    }
+    return out;
+  };
+  const run = [['press', 1, 1], ['x', 1, 5], ['x', 2, 9]];
+  check('press, gate 1, gate 2: saved', play(...run), [4000]);
+  check('either direction', play(['press', 1, 1], ['x', 2, 5], ['x', 1, 9]), [4000]);
+  check('no press, no run', play(['x', 1, 5], ['x', 2, 9]), []);
+  check('the press that clears the result starts nothing', play(...run, ['press', 1, 20], ['x', 2, 25], ['x', 1, 30]), [4000]);
+  check('the one after it does', play(...run, ['press', 1, 20], ['press', 1, 22], ['x', 1, 25], ['x', 2, 30]), [4000, 5000]);
+  check('a press mid-run cancels it', play(['press', 1, 1], ['x', 1, 5], ['press', 1, 6], ['x', 2, 9]), []);
+  check('a bounce is one press', play(['press', 1, 1], ['press', 1, 1.2], ['x', 1, 5], ['x', 2, 9]), [4000]);
+  check('a run the phone armed is not saved twice', play(['press', 1, 1], ['app'], ['x', 1, 5], ['x', 2, 9]), []);
+  check('a gate that says it stopped is believed after a second', play(['press', 1, 1], ['idle', 1, 2], ['idle', 1, 3.5], ['x', 1, 5], ['x', 2, 9]), []);
+  check('but not on one report', play(['press', 1, 1], ['idle', 1, 2], ['busy', 1, 3.5], ['x', 1, 5], ['x', 2, 9]), [4000]);
+  check('a lost link forgets everything', play(...run, ['gone'], ['press', 1, 20], ['x', 1, 25], ['x', 2, 30]), [4000, 5000]);
+  check('the gate gives up after 30 s, so nothing is saved', play(['press', 1, 1], ['x', 1, 5], ['x', 2, 40]), []);
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');

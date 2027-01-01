@@ -1,5 +1,4 @@
-// Settings. One coach-facing switch (runs started at the gate), Donate, About,
-// and — once unlocked from the version row — Developer mode with the way into
+// Settings. The gates (trigger distance, beeps), Donate, About, and — once unlocked from the version row — Developer mode with the way into
 // Diagnostics.
 //
 // Gone from here, 2026-09: the reaction-latency calibration, the reaction-
@@ -23,7 +22,6 @@ import {
 import Constants from 'expo-constants';
 
 import { useSettings } from '../settings/SettingsProvider';
-import { NoteWithMore } from '../components/InfoSheet';
 import { CAP2_BUZZER, CAP2_RANGE_PREVIEW, CAP2_START_SIGNAL, GI_BUZZER_ON, SOUND_MS_PER_M } from '../ble/v2constants';
 import { DistanceSlider } from '../components/DistanceSlider';
 import { BeepSettings } from '../components/BeepSettings';
@@ -61,8 +59,6 @@ export default function SettingsScreen({
   const {
     devMode,
     setDevMode,
-    logStandalone,
-    setLogStandalone,
     startSignal,
     setStartSignal,
     soundDistanceM,
@@ -130,6 +126,7 @@ export default function SettingsScreen({
   // Reset whenever Settings is left: the tab unmounts this screen, so a half-finished
   // tap count cannot survive to surprise someone later.
   const [versionTaps, setVersionTaps] = useState(0);
+  const [beepsOpen, setBeepsOpen] = useState(false);
   // Already on stays visible, or there would be no way to turn it off again.
   const devVisible = devMode || versionTaps >= DEV_UNLOCK_TAPS;
 
@@ -187,7 +184,6 @@ export default function SettingsScreen({
             <Text style={styles.note}>
               The start signal still beeps when this is off.
             </Text>
-            {v2.beepGateIds.length ? <BeepSettings disabled={timingNow} /> : null}
             {hasStartSignal ? (
               <>
                 <View style={[styles.devRow, { marginTop: 14 }]}>
@@ -239,32 +235,21 @@ export default function SettingsScreen({
         </Section>
       ) : null}
 
-      {/* THE ONE SETTING A COACH SEES, so it speaks their language. "B1", "Mode-1",
-          "reconstructed from the event stream" and "app-armed" are all ours. The
-          full account — including the B1/B2 caveat, which is the reason to leave it
-          off — is in the sheet, unchanged in substance. */}
-      <Section title="Runs started at the gate">
-        <View style={styles.devRow}>
-          <Text style={styles.devLabel}>Save button-started runs</Text>
-          <Switch
-            value={logStandalone}
-            onValueChange={setLogStandalone}
-            trackColor={{ false: '#243042', true: '#1d4ed8' }}
-            thumbColor="#e2e8f0"
-          />
+      {/* Nine rows nobody needs on most visits, so the section starts closed. */}
+      {hasBuzzer && v2.beepGateIds.length ? (
+        <View style={styles.section}>
+          <Pressable
+            onPress={() => setBeepsOpen((o) => !o)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: beepsOpen }}
+            style={({ pressed }) => [styles.foldHead, pressed && styles.dim]}
+          >
+            <Text style={styles.foldTitle}>Beep sounds</Text>
+            <Text style={styles.foldArrow}>{beepsOpen ? 'Hide' : 'Show'}</Text>
+          </Pressable>
+          {beepsOpen ? <BeepSettings disabled={timingNow} /> : null}
         </View>
-        <View style={styles.noteRow}>
-          <NoteWithMore
-            tone="muted"
-            note="Runs started with the gate’s own button go to History when the phone is connected. Leave off if you never use it."
-            title="Runs started at the gate"
-            body={[
-              'When this is on, a run you start on the gate itself — by pressing its button rather than tapping Arm in the app — is rebuilt from the gate’s own events and saved to History, as long as the phone is connected at the time. Runs armed from the app are never affected.',
-              'Leave it off unless you use the gate’s button. The gate cannot tell the app which of its two buttons started a run, so a reaction-start run begun at the gate would be saved as its gate-to-gate leg only.',
-            ]}
-          />
-        </View>
-      </Section>
+      ) : null}
 
       {/* ABOVE THE FOLD, and the unlock note in About says so. This section once
           sat after About — where it is unlocked — and turning dev mode ON used to
@@ -373,6 +358,10 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 12 },
   section: { backgroundColor: '#161b22', borderRadius: 14, padding: 16, marginBottom: 14 },
   sectionTitle: { color: INK_BRIGHT, fontSize: 17, fontWeight: '700', marginBottom: 8 },
+  // The card's own padding is part of the target, so the whole header row opens it.
+  foldHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, margin: -16, padding: 16 },
+  foldTitle: { color: INK_BRIGHT, fontSize: 17, fontWeight: '700' },
+  foldArrow: { color: INTERACTIVE, fontSize: 14, fontWeight: '700' },
   distRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   // 48pt: pressed standing at the track, like every other stepper.
   distBtn: { minWidth: 48, minHeight: 48, borderRadius: 10, backgroundColor: '#243042', alignItems: 'center', justifyContent: 'center' },
@@ -395,7 +384,6 @@ const styles = StyleSheet.create({
   },
   debugBtnText: { color: INTERACTIVE, fontWeight: '700', fontSize: 14 },
   note: { color: MUTED, fontSize: 13, lineHeight: 18, marginTop: 6 },
-  noteRow: { marginTop: 4 },
   dim: { opacity: 0.5 },
   donate: { backgroundColor: INTERACTIVE_FILL, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
   donateText: { color: INK_BRIGHT, fontSize: 16, fontWeight: '800' },

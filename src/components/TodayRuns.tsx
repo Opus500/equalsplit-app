@@ -8,8 +8,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getTodayRuns, onRunsChanged, resolvedAthlete, resolvedDrill, type RunRow } from '../db/database';
+import { runFlag } from '../runs/flags';
 import { modeLabel } from '../runs/format';
-import { INK_BRIGHT, INTERACTIVE, LINE, MUTED, SURFACE } from '../theme';
+import { CAUTION, INK_BRIGHT, INTERACTIVE, LINE, MUTED, SURFACE } from '../theme';
 import { SheetHost } from './SheetHost';
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -20,7 +21,7 @@ export function TodayRuns({ onOpenHistory }: { onOpenHistory?: () => void }) {
 
   const load = useCallback(() => {
     getTodayRuns()
-      .then((r) => setRuns([...r].reverse())) // newest first
+      .then(setRuns)
       .catch(() => {});
   }, []);
   // On mount, whenever a run is saved or deleted anywhere, and on coming back to the app
@@ -78,6 +79,9 @@ export function TodayRuns({ onOpenHistory }: { onOpenHistory?: () => void }) {
                     <Text style={styles.sub} numberOfLines={1}>
                       {resolvedDrill(item).name ?? modeLabel(item.mode)} · {clock(item.created_at)}
                     </Text>
+                    {runFlag(item.status, item.raw_json) ? (
+                      <Text style={styles.flag}>{runFlag(item.status, item.raw_json)}</Text>
+                    ) : null}
                   </View>
                   <Text style={styles.time}>{(item.total_ms / 1000).toFixed(3)}</Text>
                 </View>
@@ -128,12 +132,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     minHeight: 56,
+    paddingVertical: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: LINE,
   },
   runText: { flex: 1, minWidth: 0 },
   name: { color: INK_BRIGHT, fontSize: 16, fontWeight: '600' },
   sub: { color: MUTED, fontSize: 13, marginTop: 1 },
+  flag: { color: CAUTION, fontSize: 13, fontWeight: '600', marginTop: 1 },
   time: { color: INK_BRIGHT, fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
   more: { minHeight: 52, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
   link: { color: INTERACTIVE, fontSize: 16, fontWeight: '700' },

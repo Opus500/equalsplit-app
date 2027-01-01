@@ -11,8 +11,10 @@ export function runShareLine(
   athlete: string | null | undefined,
   drill: string | null | undefined,
   totalMs: number,
+  /** runFlag(): a time that does not count must not leave the app looking like one that does */
+  flag?: string | null,
 ): string {
-  return [formatTags(athlete, drill), secs(totalMs)].filter(Boolean).join(' · ');
+  return [formatTags(athlete, drill), secs(totalMs), flag].filter(Boolean).join(' · ');
 }
 
 /** One run, already resolved for display. Deliberately NOT a RunRow: share text
@@ -23,13 +25,14 @@ export type ShareRun = {
   athleteName: string | null;
   drillType: string | null;
   totalMs: number;
+  flag?: string | null;
 };
 
 /** A whole session: a header line (name, with the date in parens if renamed)
  *  followed by one run per line. Pass runs in the order you want them listed. */
 export function sessionShareText(title: string, dateName: string, runs: ShareRun[]): string {
   const header = title.trim() && title.trim() !== dateName ? `${title.trim()} (${dateName})` : dateName;
-  const lines = runs.map((r) => runShareLine(r.athleteName, r.drillType, r.totalMs));
+  const lines = runs.map((r) => runShareLine(r.athleteName, r.drillType, r.totalMs, r.flag));
   return [header, ...lines].join('\n');
 }
 

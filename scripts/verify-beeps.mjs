@@ -89,7 +89,7 @@ console.log('3. every path in the app uses it');
     const parts = src(file).split('.then((runId) => {').slice(1).filter((x) => x.split('.catch(')[0].includes(call));
     check(`${file}: ${n} finish beep(s), each after the save`, [parts.length, src(file).split(call).length - 1], [n, n]);
   };
-  after('screens/TimerScreen.tsx', 'finishBeep(run.finishGateId, run.finishUs)', 2);
+  after('screens/TimerScreen.tsx', 'finishBeep(r.finishGateId, r.finishUs)', 1); // commit(): both kinds of run go through it
   after('screens/DrillsScreen.tsx', 'finishBeep(run.finishGateId, run.finishUs)', 1);
   after('screens/RepeatsScreen.tsx', 'v2.finishBeep(rep.gateId, rep.closeUs)', 1);
   check('discarding a run drops its beep', /const discard = useCallback[\s\S]{0,300}cancelBeepRef\.current\(\)/.test(src('runs/PendingRunProvider.tsx')));
@@ -121,13 +121,14 @@ console.log('4. the sound settings');
   check('Test layout', Array.from(V.buildTryBeep(1, 7, { hz: 2000, ms: 300, count: 1 })), [0x39, 1, 23, ...u(B.packSound({ hz: 2000, ms: 300, count: 1 }))]);
   const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
   check('Settings shows the controls, only when a gate has them, locked while timing',
-    /\{v2\.beepGateIds\.length \? <BeepSettings disabled=\{timingNow\} \/> : null\}/.test(read('screens/SettingsScreen.tsx')));
+    /\{hasBuzzer && v2\.beepGateIds\.length \? \(\s*<View/.test(read('screens/SettingsScreen.tsx')) && /\{beepsOpen \? <BeepSettings disabled=\{timingNow\} \/> : null\}/.test(read('screens/SettingsScreen.tsx')), true);
+  check('in a section that starts closed and opens with one tap',
+    /\[beepsOpen, setBeepsOpen\] = useState\(false\)/.test(read('screens/SettingsScreen.tsx')) && /onPress=\{\(\) => setBeepsOpen\(\(o\) => !o\)\}[\s\S]{0,400}Beep sounds</.test(read('screens/SettingsScreen.tsx')), true);
   const ui = read('components/BeepSettings.tsx');
   check('with beeps, length, pitch, default and reset',
     ['label="Beeps"', 'label="Length"', 'label="Pitch"', 'label="Use default"', 'label="Reset all beeps"'].map((x) => ui.includes(x)), Array(5).fill(true));
   check('every sound is a row with its own play button', /BEEP_EVENTS\.map\(/.test(ui) && /onPress=\{\(\) => v2\.testBeep\(e, shown\)\}/.test(ui) && /onPress=\{\(\) => toggle\(e\)\}/.test(ui), true);
-  check('exact numbers are one tap away', /'Fine tune  ›'/.test(ui) && /\{fine \? \([\s\S]*label="Exact length"[\s\S]*label="Exact pitch"/.test(ui), true);
-  check('picking the word already chosen keeps the exact number', /on \? undefined : onPick\(o\.value\)/.test(ui), true);
+  check('no exact numbers', /Fine tune|StepSlider|Exact/.test(ui), false);
   const snap = (steps, l) => { let wrong = 0; for (const st of steps) if (B.stepOf(steps, st.value) !== st || st.value % l.step || st.value < l.min || st.value > l.max) wrong++; return wrong; };
   check('each word sets a value that reads back as that word', [snap(B.LENGTH_STEPS, B.BEEP_LIMITS.ms), snap(B.PITCH_STEPS, B.BEEP_LIMITS.hz)], [0, 0]);
   check('the defaults in words', B.BEEP_EVENTS.map((e) => B.describeSound(e.def)),

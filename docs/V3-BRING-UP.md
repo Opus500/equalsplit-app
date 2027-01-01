@@ -79,7 +79,7 @@ of two gates (`BATTERY-CURVE.md`).
 ## 7. Pairing
 1. Switch on a second gate on the same set, within a few metres. Wait 10 s.
 2. `PEERS` on both. Pass on both, with one `role=master` and one `role=follower`.
-3. Connect the app. Pass: a green dot at the top, and a battery level for each v3 gate.
+3. In the app, tap Choose set and pick the set. Pass: a green dot at the top, and a battery level for each v3 gate.
 4. Time three runs by hand through both beams. Pass: three results, none marked not synced.
 
 ## If the sensor gives no data

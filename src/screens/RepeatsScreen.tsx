@@ -47,7 +47,7 @@ import { formatTags } from '../runs/format';
 import { runShareLine } from '../share';
 import { DrillPickerModal } from '../components/DrillPicker';
 import { NoteWithMore } from '../components/InfoSheet';
-import { SetControl } from '../components/SetControl';
+import { SetControl, type SetControlHandle } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
 import { getSetting, saveRun, setSetting, type Drill } from '../db/database';
 import { useRoster } from '../roster/RosterProvider';
@@ -72,7 +72,9 @@ const lockoutKey = (key: string) => `repeat_lockout_${key}`;
 export default function RepeatsScreen({
   selectedKey,
   header,
-}: { selectedKey?: string; header?: React.ReactNode } = {}) {
+  onChooseSet,
+}: { selectedKey?: string; header?: React.ReactNode; onChooseSet?: () => void } = {}) {
+  const setsRef = useRef<SetControlHandle>(null);
   const gate = useGate();
   const v2 = useV2();
   const roster = useRoster();
@@ -112,6 +114,7 @@ export default function RepeatsScreen({
 
   const live = isRest ? v2.restState !== 'idle' : v2.repeatState !== 'idle';
   const connected = gate.status === 'connected';
+  const noGate = gate.status === 'idle';
   // The gate being timed has to have its ID, or its crossings are not recognised.
   // Connected was the only test, so with one gate on, or during setup, Start set gave
   // a set that never recorded a lap. A session whose OTHER gate has gone still works.
@@ -307,7 +310,7 @@ export default function RepeatsScreen({
       ]}
     >
       {selectedKey == null ? (
-        <SetControl />
+        <SetControl ref={setsRef} />
       ) : null}
       {header}
 
@@ -464,14 +467,22 @@ export default function RepeatsScreen({
           The phone has lost the gate. A crossing made before it reconnects is not recorded.
         </Text>
       ) : null}
-      {!live && !canTime ? (
+      {!live && !canTime && !noGate ? (
         <Text style={styles.lockHint}>
           {gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates }) ?? 'Waiting for the gate…'}
         </Text>
       ) : null}
 
       <View style={styles.actions}>
-        {!live ? (
+        {!live && noGate ? (
+          <Pressable
+            onPress={onChooseSet ?? (() => setsRef.current?.chooseSet())}
+            disabled={!gate.adapterOn}
+            style={({ pressed }) => [styles.btn, styles.btnChoose, (!gate.adapterOn || pressed) && styles.dim]}
+          >
+            <Text style={styles.btnText}>Choose set</Text>
+          </Pressable>
+        ) : !live ? (
           <Pressable
             onPress={doArm}
             disabled={!canTime}
@@ -702,6 +713,7 @@ const styles = StyleSheet.create({
     borderColor: '#243042',
     backgroundColor: '#161b22',
   },
+  btnChoose: { backgroundColor: '#2563eb', borderColor: '#2563eb' },
   btnGo: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
   btnEnd: { backgroundColor: DESTRUCTIVE_EDGE, borderColor: DESTRUCTIVE_EDGE },
   btnText: { color: '#fff', fontSize: 15, fontWeight: '800' },

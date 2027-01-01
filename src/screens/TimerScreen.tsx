@@ -25,36 +25,47 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import { useGate } from '../ble/GateProvider';
 import { useV2 } from '../ble/V2Provider';
-import { isPlausibleSplit, type SignalRun, type V2Run } from '../ble/v2';
+import { judgeSplit, type SignalRun, type V2Run } from '../ble/v2';
 import { CAP2_START_SIGNAL, SOUND_MS_PER_M } from '../ble/v2constants';
 import { findOrCreateDrill, getSetting, listDrills, saveRun, setSetting, type Drill } from '../db/database';
 import { formatTags } from '../runs/format';
 import { DrillPickerModal } from '../components/DrillPicker';
-import { SetControl } from '../components/SetControl';
+import { SetControl, type SetControlHandle } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
 import { RunActions } from '../components/RunActions';
 import { TodayRuns } from '../components/TodayRuns';
 import { useRoster } from '../roster/RosterProvider';
+import { CHECK_TIME } from '../runs/flags';
 import { usePendingRun } from '../runs/PendingRunProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { runShareLine } from '../share';
-import { gateHelp } from '../ble/gateBar';
-import {
-  INK,
-  INTERACTIVE,
-} from '../theme';
+import { gateHelp, lostFinishNote } from '../ble/gateBar';
+import { CAUTION, INK, INTERACTIVE } from '../theme';
 import { TimerFrame } from '../components/TimerFrame';
 import { mainColumnWidth, readoutSize, useLayout } from '../layout';
 
 const KEEP_AWAKE_TAG = 'equalsplit-run-v2';
 const nowMs = () =>
   typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
+/** The finished run on screen: the big number and everything under it. */
+type Shown = {
+  ms: number;
+  name: string;
+  drill: string;
+  /** null until it is saved, so a run that could not be saved still shows its time */
+  runId: string | null;
+  /** runFlag's words when the run is saved but does not count */
+  flag: string | null;
+  splits: { label: string; ms: number }[];
+};
+
 const fmt = (ms: number, dec: number) => (Math.max(0, ms) / 1000).toFixed(dec);
 
 export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => void } = {}) {
   const v2 = useV2();
   const { finishBeep } = v2;
   const gate = useGate();
+  const setsRef = useRef<SetControlHandle>(null);
 
   // Retain the v2 session while this screen is mounted (ref-counted with the Lab).
   useEffect(() => {
@@ -74,8 +85,6 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   // START-SIGNAL MODE: only when the setting is on AND the start gate says it can
   // (rev 3 board on g2 firmware). Otherwise this screen is exactly the plain Timer.
   const signalMode = startSignal && ((v2.hw[1]?.caps2 ?? 0) & CAP2_START_SIGNAL) !== 0;
-  /** Which kind of run the result on screen came from. */
-  const [lastKind, setLastKind] = useState<'gate' | 'signal'>('gate');
   const signalSavedRef = useRef<SignalRun | null>(null);
   const layout = useLayout();
   const { wide } = layout;
@@ -84,10 +93,8 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   const readout = wide ? { fontSize: readoutSize(mainColumnWidth(layout)) } : null;
   const [drill, setDrill] = useState<Drill | null>(null);
   const [tagOpen, setTagOpen] = useState(false);
-  /** The saved run whose time is on screen: what Discard under it deletes. */
-  const [shownRunId, setShownRunId] = useState<string | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const [discarded, setDiscarded] = useState(false);
-  const [finishedTags, setFinishedTags] = useState<{ name: string; drill: string } | null>(null);
 
   // Attribution comes from the roster queue now, not a free-text tag. Held in a
   // ref so the save effect reads whoever was up at the moment the run landed.
@@ -147,71 +154,100 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     return () => clearInterval(id);
   }, [v2.running, v2.gateToPhoneMs]);
 
-  // Save each new finished run (mode 1, total = split). Withhold if not synced.
+  // Every finished run lands here: on screen at once, then saved, then the lineup moves on.
+  const commit = useCallback(
+    (r: {
+      totalMs: number;
+      flag: string | null;
+      splits: Shown['splits'];
+      raw: object;
+      finishGateId: number;
+      finishUs: number;
+    }) => {
+      const who = currentAthleteRef.current;
+      const dr = drillRef.current;
+      const mine: Shown = {
+        ms: r.totalMs,
+        name: who?.display_name ?? '',
+        drill: dr?.name ?? '',
+        runId: null,
+        flag: r.flag,
+        splits: r.splits,
+      };
+      setShown(mine);
+      saveRun({
+        mode: 1,
+        totalMs: r.totalMs,
+        split1Ms: 0,
+        split2Ms: 0,
+        rawJson: JSON.stringify(r.raw),
+        // 'suspect' keeps it out of averages, charts and bests (src/runs/flags.ts)
+        status: r.flag ? 'suspect' : 'valid',
+        athleteId: who?.id ?? null, // null = Unassigned; assignable later in History
+        drillId: dr?.id ?? null,
+      })
+        .then((runId) => {
+          // Only if it is still the one on screen: the next run may have started.
+          setShown((s) => (s === mine ? { ...mine, runId } : s));
+          finishBeep(r.finishGateId, r.finishUs);
+          // Advance as soon as the run is COMMITTED. Discarding it calls
+          // revertAdvance(), which puts this athlete back up — the cursor is not
+          // held back waiting for the window to close.
+          roster.completeRun();
+          pendingRef.current.offerRun({
+            runId,
+            totalMs: r.totalMs,
+            athleteName: who?.display_name ?? null,
+            drillName: dr?.name ?? null,
+            standalone: false,
+            savedAt: Date.now(),
+          });
+        })
+        .catch((e) => {
+          setDbg(`SAVE FAILED: ${String(e)}`);
+          setNote(
+            'That rep was timed but could not be saved to history. The time above is correct — ' +
+              'write it down before running another.',
+          );
+        });
+    },
+    [roster, finishBeep],
+  );
+  // No true time exists, so none is shown. The live clock is cleared too: it stops at its
+  // last tick, which looks exactly like a result.
+  const withhold = useCallback(() => {
+    setShown(null);
+    setLiveMs(0);
+    setNote('The two gates were not in sync for that rep, so its time was not saved.');
+  }, []);
+
+  // Gate-to-gate run: total = the split, in the gates' own clock. A split too short to be a
+  // person is saved all the same, marked to be checked.
   useEffect(() => {
     const run = v2.lastRun;
     if (!run || savedRef.current === run) return;
     savedRef.current = run;
-    setLastKind('gate');
-    setShownRunId(null);
     setDiscarded(false);
-    if (!run.synced) {
-      setDbg('gates not time-synced — result withheld (not saved)');
-      setNote('The two gates were not in sync for that rep, so its time was not saved.');
+    const judged = run.synced ? judgeSplit(run.splitMs) : 'no-sync';
+    if (judged === 'no-sync') {
+      withhold();
       return;
     }
-    if (!isPlausibleSplit(run.splitMs)) {
-      setDbg(`split ${run.splitMs} ms — not a real run (not saved)`);
-      setNote(
-        run.splitMs < 0
-          ? 'The two gates were not in sync for that rep, so its time was not saved.'
-          : 'Both gates were crossed at almost the same moment, so that was not saved as a run.',
-      );
-      return;
-    }
-    const who = currentAthleteRef.current;
-    const dr = drillRef.current;
-    setFinishedTags({ name: who?.display_name ?? '', drill: dr?.name ?? '' });
-    saveRun({
-      mode: 1,
-      totalMs: run.splitMs, // RAW gate-clock interval (g1→g2)
-      split1Ms: 0,
-      split2Ms: 0,
-      rawJson: JSON.stringify({
+    commit({
+      totalMs: Math.max(0, run.splitMs),
+      flag: judged === 'check' ? CHECK_TIME : null,
+      splits: [],
+      raw: {
         engine: 'v2',
         startUs: run.startUs,
         finishUs: run.finishUs,
         splitMs: run.splitMs,
         synced: run.synced,
-      }),
-      status: 'valid',
-      athleteId: who?.id ?? null, // null = Unassigned; assignable later in History
-      drillId: dr?.id ?? null,
-    })
-      .then((runId) => {
-        setShownRunId(runId);
-        finishBeep(run.finishGateId, run.finishUs);
-        // Advance as soon as the run is COMMITTED. Discarding it calls
-        // revertAdvance(), which puts this athlete back up — the cursor is not
-        // held back waiting for the window to close.
-        roster.completeRun();
-        pendingRef.current.offerRun({
-          runId,
-          totalMs: run.splitMs,
-          athleteName: who?.display_name ?? null,
-          drillName: dr?.name ?? null,
-          standalone: false,
-          savedAt: Date.now(),
-        });
-      })
-      .catch((e) => {
-        setDbg(`SAVE FAILED: ${String(e)}`);
-        setNote(
-          'That rep was timed but could not be saved to history. The time above is correct — ' +
-            'write it down before running another.',
-        );
-      });
-  }, [v2.lastRun, roster, finishBeep]);
+      },
+      finishGateId: run.finishGateId,
+      finishUs: run.finishUs,
+    });
+  }, [v2.lastRun, commit, withhold]);
 
   // Start-signal run: the live clock starts when the go is reported (the final
   // time is the gates', from the go tone plus the sound-travel compensation).
@@ -232,28 +268,20 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     const run = v2.lastSignalRun;
     if (!run || signalSavedRef.current === run) return;
     signalSavedRef.current = run;
-    setLastKind('signal');
-    setShownRunId(null);
     setDiscarded(false);
-    if (!run.synced) {
-      setDbg('gates not time-synced — result withheld (not saved)');
-      setNote('The two gates were not in sync for that rep, so its time was not saved.');
+    const judged = run.synced ? judgeSplit(run.totalMs) : 'no-sync';
+    if (judged === 'no-sync') {
+      withhold();
       return;
     }
-    if (!isPlausibleSplit(run.totalMs)) {
-      setDbg(`total ${run.totalMs} ms — not a real run (not saved)`);
-      setNote('The finish gate was crossed right after the go, so that was not saved as a run.');
-      return;
-    }
-    const who = currentAthleteRef.current;
-    const dr = drillRef.current;
-    setFinishedTags({ name: who?.display_name ?? '', drill: dr?.name ?? '' });
-    saveRun({
-      mode: 1,
+    commit({
       totalMs: run.totalMs,
-      split1Ms: 0,
-      split2Ms: 0,
-      rawJson: JSON.stringify({
+      flag: judged === 'check' ? CHECK_TIME : null,
+      splits: [
+        ...(run.split1Ms != null ? [{ label: 'Go → Gate 1', ms: run.split1Ms }] : []),
+        ...(run.split2Ms != null ? [{ label: 'Gate 1 → Gate 2', ms: run.split2Ms }] : []),
+      ],
+      raw: {
         engine: 'start-signal',
         startSource: 'buzzer',
         timeSource: 'gate',
@@ -264,32 +292,11 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         finishUs: run.finishUs,
         soundCompMs: run.soundCompMs,
         synced: run.synced,
-      }),
-      status: 'valid',
-      athleteId: who?.id ?? null,
-      drillId: dr?.id ?? null,
-    })
-      .then((runId) => {
-        setShownRunId(runId);
-        finishBeep(run.finishGateId, run.finishUs);
-        roster.completeRun();
-        pendingRef.current.offerRun({
-          runId,
-          totalMs: run.totalMs,
-          athleteName: who?.display_name ?? null,
-          drillName: dr?.name ?? null,
-          standalone: false,
-          savedAt: Date.now(),
-        });
-      })
-      .catch((e) => {
-        setDbg(`SAVE FAILED: ${String(e)}`);
-        setNote(
-          'That rep was timed but could not be saved to history. The time above is correct — ' +
-            'write it down before running another.',
-        );
-      });
-  }, [v2.lastSignalRun, roster, finishBeep]);
+      },
+      finishGateId: run.finishGateId,
+      finishUs: run.finishUs,
+    });
+  }, [v2.lastSignalRun, commit, withhold]);
 
   // Keep awake while armed or running.
   useEffect(() => {
@@ -306,7 +313,8 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   useEffect(() => {
     if (v2.droppedRep?.kind !== 'timer') return;
     setLiveMs(0);
-    setNote('The phone lost the gate during that rep, so it was not timed.');
+    setShown(null);
+    setNote('Connection lost. Run not timed.');
   }, [v2.droppedRep]);
 
   const help = gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates });
@@ -315,18 +323,12 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   const armed = v2.engineState === 'armed' || sigWaiting;
   const isRunning = v2.engineState === 'running' || sigRunning;
   const idleNow = v2.engineState === 'idle' && v2.signalState === 'idle';
-  const showResult =
-    !discarded && lastKind === 'gate' && !!v2.lastRun && v2.lastRun.synced && isPlausibleSplit(v2.lastRun.splitMs) && idleNow;
-  const result = showResult ? v2.lastRun : null;
-  const sigResult =
-    !discarded && lastKind === 'signal' && v2.lastSignalRun && v2.lastSignalRun.synced && isPlausibleSplit(v2.lastSignalRun.totalMs) && idleNow
-      ? v2.lastSignalRun
-      : null;
+  const result = idleNow ? shown : null;
+  const noGate = gate.status === 'idle';
 
   const doArm = useCallback(() => {
     setNote(null);
-    setFinishedTags(null);
-    setShownRunId(null);
+    setShown(null);
     setDiscarded(false);
     setDbg('');
     setLiveMs(0); // clear the live counter's last frame — no ghost number while armed
@@ -344,13 +346,8 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
     v2.resetEngine();
   }, [v2]);
 
-  const big = result
-    ? fmt(result.splitMs, 3)
-    : sigResult
-      ? fmt(sigResult.totalMs, 3)
-      : fmt(liveMs, isRunning ? 2 : 3);
-  const shownMs = result ? result.splitMs : sigResult ? sigResult.totalMs : null;
-  const finishedTagStr = finishedTags ? formatTags(finishedTags.name, finishedTags.drill) : '';
+  const big = result ? fmt(result.ms, 3) : fmt(liveMs, isRunning ? 2 : 3);
+  const resultTags = result ? formatTags(result.name, result.drill) : '';
 
   // The arrangement is TimerFrame's, shared with the coach's Timer so the two
   // cannot drift — this screen had been given the inset and nothing else, and
@@ -358,7 +355,7 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   const strips = (
     <>
       {/* One line: set, dot, batteries, menu. Words only when something is wrong. */}
-      <SetControl />
+      <SetControl ref={setsRef} />
 
       {/* Who this run is for + who follows. Tap to jump to anyone. */}
       <UpNextStrip />
@@ -388,27 +385,26 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
       {isRunning ? <Text style={styles.phase}>{sigRunning ? 'Go!' : 'Running…'}</Text> : null}
       <Text style={[styles.timer, readout, result ? styles.timerDone : null]}>{big}</Text>
       <Text style={styles.unit}>seconds</Text>
-      {(result || sigResult) && finishedTagStr ? <Text style={styles.resultTags}>{finishedTagStr}</Text> : null}
+      {resultTags ? <Text style={styles.resultTags}>{resultTags}</Text> : null}
+      {result?.flag ? <Text style={styles.flag}>{result.flag}</Text> : null}
 
-      {sigResult ? (
+      {result?.splits.length ? (
         <View style={styles.splits}>
-          {sigResult.split1Ms != null ? (
-            <Split label="Go → Gate 1" ms={sigResult.split1Ms} />
-          ) : null}
-          {sigResult.split2Ms != null ? (
-            <Split label="Gate 1 → Gate 2" ms={sigResult.split2Ms} />
-          ) : null}
+          {result.splits.map((x) => (
+            <Split key={x.label} label={x.label} ms={x.ms} />
+          ))}
         </View>
       ) : null}
 
       {/* The time is on screen once: the big number. A plain run is one time, so there
           is no split row under it. */}
       <RunActions
-        runId={shownMs != null ? shownRunId : null}
-        share={shownMs != null ? runShareLine(finishedTags?.name, finishedTags?.drill, shownMs) : null}
+        runId={result?.runId ?? null}
+        share={result ? runShareLine(result.name, result.drill, result.ms, result.flag) : null}
         discarded={discarded && idleNow}
         onDiscard={() => {
           setDiscarded(true);
+          setShown(null);
           setLiveMs(0);
         }}
       />
@@ -417,8 +413,10 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
         {sigWaiting
           ? 'Listen for the go beep.'
           : sigRunning
-            ? 'Cross the finish gate to stop the clock.'
-            : hintFor(help, v2.phase, v2.engineState, !!(result || sigResult), devMode, signalMode)}
+            ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
+            : v2.engineState === 'running'
+              ? (lostFinishNote(v2.gates, 2) ?? 'Cross the finish gate to stop the clock.')
+              : hintFor(noGate ? null : help, v2.phase, idleNow && !result, devMode, signalMode)}
       </Text>
       {note ? <Text style={styles.noteBad}>{note}</Text> : null}
       {devMode && dbg ? <Text style={styles.dbg}>{dbg}</Text> : null}
@@ -428,9 +426,12 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   const controls = (
     <View style={styles.controls}>
       <TodayRuns onOpenHistory={onOpenHistory} />
-      {!armed && !isRunning ? (
+      {!armed && !isRunning && noGate ? (
+        // NEVER a set the coach did not pick: another set may be powered nearby.
+        <Btn label="Choose set" onPress={() => setsRef.current?.chooseSet()} disabled={!gate.adapterOn} />
+      ) : !armed && !isRunning ? (
         <Btn
-          label={result || sigResult ? 'Run again' : signalMode ? 'Start signal' : 'Arm gate'}
+          label={result ? 'Run again' : signalMode ? 'Start signal' : 'Arm gate'}
           onPress={doArm}
           disabled={!v2.ready}
           kind="go"
@@ -455,24 +456,11 @@ export default function TimerScreen({ onOpenHistory }: { onOpenHistory?: () => v
   );
 }
 
-/** What to do next, under the time. Nothing once a run is finished: the time and the
- *  Run again button already say it. */
-function hintFor(
-  help: string | null,
-  phase: string,
-  engineState: string,
-  hasResult: boolean,
-  devMode: boolean,
-  signalMode = false,
-): string {
+/** What to do next, under the time. Nothing when the button under it already says it. */
+function hintFor(help: string | null, phase: string, waiting: boolean, devMode: boolean, signalMode: boolean): string {
   // The Lab is the recovery tool for a stranded gate, and it is dev-only.
   if (help) return devMode && phase === 'partial' ? `${help} Or use Diagnostics → v2 Lab.` : help;
-  if (engineState === 'armed') return ''; // the line above the time says it
-  if (engineState === 'running') return 'Cross the finish gate to stop the clock.';
-  if (hasResult) return '';
-  return signalMode
-    ? 'Tap Start signal with the athlete set. The gate beeps set, then go.'
-    : 'Tap Arm gate when the athlete is ready.';
+  return waiting && signalMode ? 'Tap Start signal with the athlete set. The gate beeps set, then go.' : '';
 }
 
 function Split({ label, ms }: { label: string; ms: number }) {
@@ -529,6 +517,7 @@ const styles = StyleSheet.create({
   tagClear: { color: INTERACTIVE, fontSize: 15, fontWeight: '800' },
   tagSet: { color: INTERACTIVE, fontSize: 13, fontWeight: '700' },
   resultTags: { color: '#94a3b8', fontSize: 15, fontWeight: '600', marginTop: 6 },
+  flag: { color: CAUTION, fontSize: 16, fontWeight: '700', marginTop: 6 },
   phase: { color: INK, fontSize: 20, fontWeight: '700', marginBottom: 8 },
   timer: { color: '#fff', fontSize: 76, fontWeight: '800', fontVariant: ['tabular-nums'] },
   timerDone: { color: INK },

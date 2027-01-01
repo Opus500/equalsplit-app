@@ -247,17 +247,18 @@ console.log('\n6b. why there is no gate');
 {
   const { connectionNote: note } = await import('../src/ble/connectionNote.ts');
   check('Bluetooth off, and not allowed, each say so', [note('idle', 'PoweredOff', null), note('idle', 'Unauthorized', null)].map((n) => /off/.test(n) + '/' + /not allowed/.test(n)), ['true/false', 'false/true']);
-  check('Bluetooth off outranks an old failure', /Bluetooth is off/.test(note('idle', 'PoweredOff', 'none-found')));
-  check('nothing found, and no answer', [/No gates found/.test(note('idle', 'PoweredOn', 'none-found')), /did not answer/.test(note('idle', 'PoweredOn', 'no-answer'))], [true, true]);
-  check('quiet while busy, connected, at launch and after Disconnect', [note('scanning', 'PoweredOn', 'none-found'), note('connected', 'PoweredOn', 'no-answer'), note('idle', 'Unknown', null), note('idle', 'PoweredOn', null)], [null, null, null, null]);
+  check('Bluetooth off outranks an old failure', /Bluetooth is off/.test(note('idle', 'PoweredOff', 'no-answer')));
+  check('no answer says so', /did not answer/.test(note('idle', 'PoweredOn', 'no-answer')));
+  check('quiet while busy, connected, at launch and after Disconnect', [note('scanning', 'PoweredOn', 'no-answer'), note('connected', 'PoweredOn', 'no-answer'), note('idle', 'Unknown', null), note('idle', 'PoweredOn', null)], [null, null, null, null]);
   const gp = readFileSync(new URL('../src/ble/GateProvider.tsx', import.meta.url), 'utf8').replace(/\r/g, '');
-  check('each way of ending without a gate sets a reason', [(gp.match(/setFailure\('no-answer'\)/g) ?? []).length, (gp.match(/setFailure\('none-found'\)/g) ?? []).length], [2, 1]);
-  check('a late link is hung up only if the newest choice is a different gate', /if \(wantedId\.current !== late\.id\) late\.cancelConnection/.test(gp) && (gp.match(/cancelConnection/g) ?? []).length === 2);
+  check('each way of ending without a gate sets a reason', (gp.match(/setFailure\('no-answer'\)/g) ?? []).length, 2);
+  check('a late link is hung up only if the newest choice is a different gate', /if \(wantedId\.current !== late\.id\) late\.cancelConnection/.test(gp) && (gp.match(/cancelConnection/g) ?? []).length === 3);
+  const rel = gp.slice(gp.indexOf('const releaseHeld = ')).split('const disconnect')[0];
+  check('the set list lets go of a link iOS still holds, never of the one in use', /linkSeq\.current !== seq \|\| deviceRef\.current\) return;[\s\S]*cancelConnection/.test(rel));
   check('every new attempt says which gate it wants, and Disconnect wants none', [(gp.match(/wantedId\.current = (d|target)\.id/g) ?? []).length, (gp.match(/wantedId\.current = null/g) ?? []).length], [2, 1]);
   const dis = gp.slice(gp.indexOf('const disconnect = ')).split('const readStatusNow')[0];
-  check('Disconnect also stops a scan and its "No gates found" timer', /stopScan\(\)/.test(dis) && /clearTimeout\(scanTimer\.current\)/.test(dis));
-  check('a scan that is no longer wanted neither connects nor reports', /if \(claimed \|\| stale\(\)\) return/.test(gp) && /if \(!claimed && !stale\(\)\)/.test(gp));
-  check('a new attempt or Disconnect clears it', (gp.match(/setFailure\(null\)/g) ?? []).length, 3);
+  check('Disconnect also stops a scan and its timer', /stopScan\(\)/.test(dis) && /clearTimeout\(scanTimer\.current\)/.test(dis));
+  check('a new attempt or Disconnect clears it', (gp.match(/setFailure\(null\)/g) ?? []).length, 2);
   check('and it is on screen', /<Text style=\{styles\.connectNote\}>\{gate\.connectNote\}/.test(readFileSync(new URL('../src/components/SetControl.tsx', import.meta.url), 'utf8')));
 }
 
@@ -277,11 +278,16 @@ console.log('\n7. the provider and screens use all this');
   check('a clock that syncs late is asked about', /timeSynced,?\)?\s*\)\s*\{\s*job = requestStatus/.test(prov.replace(/\s+/g, ' ')) || /!statusesRef\.current\[id\]!\.timeSynced/.test(prov));
   for (const f of ['TimerScreen', 'DrillsScreen']) {
     const src = read(`screens/${f}.tsx`);
-    check(`${f} says when a dropped link ended the rep`, /droppedRep\?\.kind/.test(src) && /lost the gate during that rep/.test(src));
+    check(`${f} says when a dropped link ended the rep`, /droppedRep\?\.kind/.test(src) && /'Connection lost\. Run not timed\.'/.test(src));
+    check(`${f} names a finish gate that goes quiet mid-run`, /lostFinishNote\(v2\.gates/.test(src));
     check(`${f} says which gate stopped answering (gateBar.ts, run in verify-reachable)`, /gateHelp\(/.test(src));
   }
   check('Repeats cannot start on a gate with no id', /disabled=\{!canTime\}/.test(read('screens/RepeatsScreen.tsx')));
-  check('an impossible split is never saved', /if \(!isPlausibleSplit\(run\.splitMs\)\)[\s\S]{0,400}return;[\s\S]*saveRun\(/.test(read('screens/TimerScreen.tsx')) && /isPlausibleSplit\(run\.splitMs\)/.test(prov));
+  const tm = read('screens/TimerScreen.tsx');
+  check('a time the gates could not agree on is never saved', (tm.match(/judged === 'no-sync'\) \{\s*withhold\(\);\s*return;/g) ?? []).length, 2);
+  check('and leaves no clock behind that looks like a result', /const withhold = useCallback\(\(\) => \{\s*setShown\(null\);\s*setLiveMs\(0\);/.test(tm));
+  check('a run to be checked is saved as suspect, on all three paths', [/status: r\.flag \? 'suspect' : 'valid'/.test(tm), /status: judged === 'check' \? 'suspect' : 'valid'/.test(read('screens/DrillsScreen.tsx')), /status: judged === 'ok' \? 'valid' : 'suspect'/.test(prov)], [true, true, true]);
+  check('the number on screen is the number saved', /ms: r\.totalMs,/.test(tm) && /totalMs: r\.totalMs,/.test(tm));
   // g2 only
   check('standDown also stops a pending start signal', sd.includes('signalRef.current.reset()') && /buildStartSignal\(START_ID, 0, 0\)/.test(sd));
   check('a start waiting on the sensors dies with the link', /armTokenRef\.current \+= 1;\s*setArmPending\(false\);\s*const cut/.test(prov));

@@ -25,10 +25,12 @@ import {
 } from '../ble/drills';
 import { getSetting, saveRun, setSetting } from '../db/database';
 import { formatTags } from '../runs/format';
-import { SetControl } from '../components/SetControl';
+import { SetControl, type SetControlHandle } from '../components/SetControl';
 import { UpNextStrip } from '../components/UpNextStrip';
 import { RunActions } from '../components/RunActions';
-import { gateHelp } from '../ble/gateBar';
+import { gateHelp, lostFinishNote } from '../ble/gateBar';
+import { judgeSplit } from '../ble/v2';
+import { CHECK_TIME } from '../runs/flags';
 import { resolveKey } from '../ble/catalog';
 import { useRoster } from '../roster/RosterProvider';
 import { useSettings } from '../settings/SettingsProvider';
@@ -37,6 +39,7 @@ import { runShareLine } from '../share';
 import { LineupList } from '../components/LineupList';
 import { COLUMN_GAP, mainColumnWidth, readoutSize, topPad, useLayout } from '../layout';
 import {
+  CAUTION,
   DESTRUCTIVE_EDGE,
   INK,
   INTERACTIVE,
@@ -62,7 +65,17 @@ const lockoutKey = (drillKey: string) => `drill_lockout_${drillKey}_ms`;
  * Nothing below the picker knows this prop exists — arming, cancel, lockout
  * persistence, the save effect and the result view are untouched.
  */
-export default function DrillsScreen({ selectedKey, header }: { selectedKey?: string; header?: React.ReactNode } = {}) {
+export default function DrillsScreen({
+  selectedKey,
+  header,
+  onChooseSet,
+}: {
+  selectedKey?: string;
+  header?: React.ReactNode;
+  /** Opens the host's set list. Without a host the screen has its own. */
+  onChooseSet?: () => void;
+} = {}) {
+  const setsRef = useRef<SetControlHandle>(null);
   const v2 = useV2();
   const { finishBeep } = v2;
   const gate = useGate();
@@ -158,8 +171,9 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     savedRef.current = run;
     setShownRunId(null);
     setDiscarded(false);
-    if (!run.synced) {
-      setDbg('gates not time-synced — result withheld (not saved)');
+    const judged = run.synced ? judgeSplit(run.splitMs) : 'no-sync';
+    if (judged === 'no-sync') {
+      setLiveMs(0);
       setNote('The two gates were not in sync for that rep, so its time was not saved.');
       return;
     }
@@ -170,7 +184,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
     setFinishedTags({ name: who?.display_name ?? '', drill: dr });
     saveRun({
       mode: DRILL_MODE,
-      totalMs: run.splitMs, // raw gate-clock interval
+      totalMs: Math.max(0, run.splitMs), // raw gate-clock interval
       split1Ms: 0,
       split2Ms: 0,
       rawJson: JSON.stringify({
@@ -184,7 +198,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
         finishUs: run.finishUs,
         synced: run.synced,
       }),
-      status: 'valid',
+      status: judged === 'check' ? 'suspect' : 'valid',
       athleteId: who?.id ?? null, // null = Unassigned; assignable later in History
       drillType: dr,
     })
@@ -225,14 +239,16 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
   useEffect(() => {
     if (v2.droppedRep?.kind !== 'drill') return;
     setLiveMs(0);
-    setNote('The phone lost the gate during that rep, so it was not timed.');
+    setNote('Connection lost. Run not timed.');
   }, [v2.droppedRep]);
 
   const help = gateHelp({ link: gate.status, phase: v2.phase, gates: v2.gates });
   const idle = v2.drillState === 'idle';
   const running = v2.drillState === 'running';
-  const showResult = !discarded && !!v2.lastDrillRun && v2.lastDrillRun.synced && idle && !running;
-  const result = showResult ? v2.lastDrillRun : null;
+  const judged = v2.lastDrillRun?.synced ? judgeSplit(v2.lastDrillRun.splitMs) : 'no-sync';
+  const result = !discarded && idle && !running && judged !== 'no-sync' ? v2.lastDrillRun : null;
+  const flag = result && judged === 'check' ? CHECK_TIME : null;
+  const noGate = gate.status === 'idle';
 
   const doArm = useCallback(() => {
     setFinishedTags(null);
@@ -272,7 +288,7 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
           `header` (the drill dropdown) scrolls with the content. Standalone: the
           screen keeps its own inline SetControl exactly as before. */}
       {selectedKey == null ? (
-        <SetControl />
+        <SetControl ref={setsRef} />
       ) : null}
       {header}
 
@@ -332,9 +348,11 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
               <Text style={styles.resultTags}>{formatTags(finishedTags.name, finishedTags.drill)}</Text>
             ) : null}
 
+            {flag ? <Text style={styles.flag}>{flag}</Text> : null}
+
             <RunActions
               runId={result ? shownRunId : null}
-              share={result ? runShareLine(finishedTags?.name, finishedTags?.drill, result.splitMs) : null}
+              share={result ? runShareLine(finishedTags?.name, finishedTags?.drill, result.splitMs, flag) : null}
               discarded={discarded && idle}
               onDiscard={() => {
                 setDiscarded(true);
@@ -343,14 +361,22 @@ export default function DrillsScreen({ selectedKey, header }: { selectedKey?: st
             />
 
             <Text style={[styles.hint, wide && styles.hintWide]}>
-              {hintFor(help, v2.drillState, !!result, base)}
+              {running
+                ? (lostFinishNote(v2.gates, base.countGateId) ?? hintFor(null, v2.drillState, base))
+                : hintFor(noGate ? null : help, v2.drillState, base)}
             </Text>
             {note ? <Text style={styles.note}>{note}</Text> : null}
             {devMode && dbg ? <Text style={styles.dbg}>{dbg}</Text> : null}
           </View>
 
           <View style={styles.controls}>
-            {idle ? (
+            {idle && noGate ? (
+              <Btn
+                label="Choose set"
+                onPress={onChooseSet ?? (() => setsRef.current?.chooseSet())}
+                disabled={!gate.adapterOn}
+              />
+            ) : idle ? (
               <Btn
                 label={result ? 'Run again' : `Arm ${base.label}`}
                 onPress={doArm}
@@ -402,13 +428,12 @@ function progressLine(d: DrillConfig, progress: { counted: number; countN: numbe
   return `pass ${counted} / ${d.countN}`;
 }
 
-function hintFor(help: string | null, state: string, hasResult: boolean, d: DrillConfig): string {
+function hintFor(help: string | null, state: string, d: DrillConfig): string {
   if (help) return help;
   if (state === 'armed') return 'Have the athlete step into the start gate, hold still, then go.';
   if (state === 'set') return 'Timer starts the instant they leave the start gate.';
   if (state === 'running') return d.countN > 1 ? 'Counting passes…' : 'Waiting for the final pass…';
-  if (hasResult) return '';
-  return `Arm when the athlete is set at the start gate.`;
+  return ''; // the line under the picker says how it starts, and the button says what to tap
 }
 
 // --- shared small components (mirrors the Timer's chrome) -------------------
@@ -524,6 +549,7 @@ const styles = StyleSheet.create({
   unitWide: { fontSize: 18, marginTop: -4 },
   progress: { color: INTERACTIVE_SOFT, fontSize: 16, fontWeight: '700', marginTop: 10, fontVariant: ['tabular-nums'] },
   resultTags: { color: '#94a3b8', fontSize: 15, fontWeight: '600', marginTop: 8 },
+  flag: { color: CAUTION, fontSize: 16, fontWeight: '700', marginTop: 6 },
   hint: { color: '#94a3b8', fontSize: 14, marginTop: 20, textAlign: 'center', paddingHorizontal: 8 },
   hintWide: { fontSize: 16 },
   dbg: { color: '#475569', fontSize: 11, marginTop: 8, textAlign: 'center', fontVariant: ['tabular-nums'] },

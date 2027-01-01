@@ -1,29 +1,16 @@
-// Set awareness + deterministic set selection (SETS-G1). With several sets
-// powered in one space, every gate advertises the same service, so a one-tap
-// connect can land on the wrong set's bridge. This gives (1) a prominent badge of
-// the set the phone is CURRENTLY controlling, and (2) a pre-connect picker that
-// reads the g1-a3 scan-response set byte (FF FF 0N) so you can choose Set 1/2/3
-// BEFORE connecting.
+// The gates, in one line: set badge, one dot, each gate's battery, and a menu. Words appear
+// only when something is wrong or still starting (gateBar.ts).
 //
-// It is also the app's ONE gate-connection control, and the ONE line that says how
-// the gates are: set badge, a dot, each gate's battery, and a menu. Words appear only
-// when something is wrong or still starting (gateBar.ts) — "Connected", "Both gates
-// ready" and a second green dot all used to say what the dot says. Connect and Retry
-// stay on the line, because a coach needs them mid-practice; Choose set and Disconnect
-// are in the menu, because they do not.
+// NOTHING CONNECTS TO A GATE THE COACH DID NOT CHOOSE. With several sets powered in one
+// space, every gate advertises the same service, so "Connect" could land on someone else's
+// set. The way in is always Choose set: the big button on each timing screen opens the list
+// here (ref.chooseSet), and so does the menu. The list reads the set number out of each
+// gate's scan response, so the set is known before connecting. A gate whose set cannot be
+// read is still listed, at the end.
 //
-// RECONNECT BEHAVIOUR IS UNCHANGED. Every button calls exactly the provider
-// function ConnChip called — quickConnect, disconnect, connectTo — and
-// GateProvider is untouched, so auto-reconnect after a drop is byte-identical.
-//
-// Deliberately ADDITIVE: the picker only ever calls the existing gate.connectTo /
-// gate.disconnect — it does NOT touch quickConnect, auto-reconnect, or bring-up.
-// After a pick, the app's normal last-gate stickiness + drop-reconnect keep the
-// phone on that set. If a gate's set can't be read (mfg-data not surfaced), it
-// still appears under "set unknown" and stays connectable, so the picker can
-// never be worse than the plain one-tap connect.
+// Once connected, a dropped link reconnects to the SAME gate by itself (GateProvider).
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Device } from 'react-native-ble-plx';
 
@@ -39,6 +26,7 @@ import {
   INTERACTIVE_STRONG,
   LIVE,
   LIVE_BUSY,
+  INK,
   MUTED,
 } from '../theme';
 
@@ -47,11 +35,18 @@ type Found = { device: Device; name: string; set: number | null; rssi: number };
 const SET_COLORS: Record<number, string> = { 1: '#2563eb', 2: '#16a34a', 3: '#a855f7' };
 const setColor = (s: number | null | undefined) => (s ? SET_COLORS[s] ?? '#475569' : '#475569');
 
-export function SetControl() {
+export type SetControlHandle = { chooseSet: () => void };
+
+export function SetControl({ ref }: { ref?: Ref<SetControlHandle> }) {
   const gate = useGate();
   const v2 = useV2();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<'menu' | 'sets'>('menu');
+  const openSets = useCallback(() => {
+    setView('sets');
+    setOpen(true);
+  }, []);
+  useImperativeHandle(ref, () => ({ chooseSet: openSets }), [openSets]);
   const link = gate.status;
   const connected = link === 'connected';
   const currentSet = v2.gates.find((g) => g.setNumber > 0)?.setNumber ?? null;
@@ -121,19 +116,23 @@ export function SetControl() {
             {status.text}
           </Text>
         ) : batteries.length ? (
-          <Text
-            style={styles.battery}
-            numberOfLines={1}
+          <View
+            style={styles.batteries}
+            accessible
             accessibilityLabel={batteries
               .map((b) => `${b.name} gate battery ${b.pct} percent${b.low ? ', low' : ''}`)
               .join(', ')}
           >
-            {batteries.map((b, i) => (
-              <Text key={b.id} style={b.low ? styles.batteryLow : undefined}>
-                {i ? '   ' : ''}{b.name[0]} {b.pct}%{b.low ? ' low' : ''}
-              </Text>
+            {batteries.map((b) => (
+              <View key={b.id} style={styles.battery}>
+                <Text style={[styles.batteryText, b.low && styles.batteryLow]}>{b.name}</Text>
+                <View style={[styles.cell, b.low && styles.cellLow]}>
+                  <View style={[styles.cellFill, { width: `${Math.max(8, b.pct)}%` }, b.low && styles.cellFillLow]} />
+                </View>
+                <Text style={[styles.batteryText, b.low && styles.batteryLow]}>{b.pct}%</Text>
+              </View>
             ))}
-          </Text>
+          </View>
         ) : null}
         {v2.armPending ? (
           <Text style={styles.status} numberOfLines={1}>starting sensors…</Text>
@@ -146,19 +145,6 @@ export function SetControl() {
             <Text style={styles.action}>Retry</Text>
           </Pressable>
         ) : null}
-        {/* quickConnect, not connectTo: this is the one-tap "bring the last gate
-            back" path a coach reaches for when a gate drops mid-practice, and it
-            has no equivalent in the set picker (which always scans and asks). */}
-        {link === 'idle' ? (
-          <Pressable
-            onPress={gate.quickConnect}
-            disabled={!gate.adapterOn}
-            style={styles.tapTarget}
-            accessibilityRole="button"
-          >
-            <Text style={[styles.action, !gate.adapterOn && styles.dimText]}>Connect</Text>
-          </Pressable>
-        ) : null}
         {link === 'reconnecting' ? (
           <Pressable onPress={gate.disconnect} style={styles.tapTarget} accessibilityRole="button">
             <Text style={styles.action}>Cancel</Text>
@@ -166,8 +152,11 @@ export function SetControl() {
         ) : null}
         <Pressable
           onPress={() => {
-            setView(connected ? 'menu' : 'sets'); // nothing to disconnect: go straight to the sets
-            setOpen(true);
+            if (!connected) openSets(); // nothing to disconnect: go straight to the sets
+            else {
+              setView('menu');
+              setOpen(true);
+            }
           }}
           style={styles.menuBtn}
           accessibilityRole="button"
@@ -217,6 +206,7 @@ function GateMenuModal({
   onDisconnect: () => void;
   onPick: (d: Device) => void;
 }) {
+  const gate = useGate();
   const [found, setFound] = useState<Record<string, Found>>({});
   const [scanning, setScanning] = useState(false);
   const foundRef = useRef<Record<string, Found>>({});
@@ -266,15 +256,20 @@ function GateMenuModal({
   }, []);
 
   const scanWanted = visible && view === 'sets';
+  const { releaseHeld } = gate;
+  const idle = gate.status === 'idle';
   useEffect(() => {
     if (!scanWanted) return undefined;
+    if (idle) void releaseHeld();
     startScan();
     return () => {
       stopScan();
       setScanning(false);
       if (stopTimer.current) clearTimeout(stopTimer.current);
     };
-  }, [scanWanted, startScan]);
+    // idle is read as the list opens; a later change must not restart the scan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanWanted, startScan, releaseHeld]);
 
   const items = Object.values(found);
   const bySet: Record<string, Found[]> = {};
@@ -396,7 +391,14 @@ const styles = StyleSheet.create({
   dotBusy: { backgroundColor: LIVE_BUSY },
   dotOff: { backgroundColor: '#64748b' },
   status: { color: MUTED, fontSize: 13, flexShrink: 1 },
-  battery: { color: MUTED, fontSize: 13, flexShrink: 1, fontVariant: ['tabular-nums'] },
+  batteries: { flexDirection: 'row', alignItems: 'center', gap: 14, flexShrink: 1 },
+  battery: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  batteryText: { color: MUTED, fontSize: 13, fontVariant: ['tabular-nums'] },
+  // A battery drawn as one, so "82%" needs no explaining.
+  cell: { width: 20, height: 10, borderRadius: 2.5, borderWidth: 1, borderColor: MUTED, padding: 1 },
+  cellLow: { borderColor: CAUTION },
+  cellFill: { height: '100%', borderRadius: 1, backgroundColor: INK },
+  cellFillLow: { backgroundColor: CAUTION },
   batteryLow: { color: CAUTION, fontWeight: '700' },
   blockedLine: { color: CAUTION, fontSize: 12, fontWeight: '600', marginTop: -4, paddingBottom: 4 },
   menuBtn: { minWidth: 48, minHeight: 48, alignItems: 'flex-end', justifyContent: 'center' },
@@ -419,7 +421,6 @@ const styles = StyleSheet.create({
   // a coach hits when a gate drops mid-practice, which is the worst moment to miss.
   tapTarget: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 8 },
   action: { color: INTERACTIVE, fontWeight: '700', fontSize: 13 },
-  dimText: { opacity: 0.4 },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.6)',
