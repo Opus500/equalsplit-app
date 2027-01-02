@@ -44,6 +44,17 @@ In the rest, `update` means `python firmware\tools\gate_update.py update`.
 ## 2. Fifty in a row
 - [ ] `update C:\dev\b16.eqfw --times 50` ends with `PASS: 50 of 50`. Keep the gate on power.
 
+### If it says "No gate found"
+The first run of fifty stopped like this at update 4. That update was installed, but both sides were then restarted, so
+which one was stuck is **not known**. The tool now looks by itself and says which side it points to. Then, in this order,
+and **restarting one thing at a time**:
+1. Restart nothing. Keep what the tool printed.
+2. Look for `EqualSplit-Gate` with a Bluetooth scanner app on a phone. Do not connect. Listed: the gate is fine, and the
+   computer is stuck. Not listed: the gate is silent, or still holds a connection.
+3. If the gate's serial monitor was open **from before the run**, send `LOOPSTAT`. `phone=1`: it holds a connection.
+   `phone=0` and not listed: it stopped advertising. Do not open the monitor now: that can restart the gate.
+4. Switch only the computer's Bluetooth off and on, then `info`. Found: note it. Not found: restart the gate, then `info`.
+
 ## 3. Power pulled
 Switch the gate off at each moment, then on. Every time it must start, run normally, and take the update afterwards.
 - [ ] At about 10%, 50% and 99%

@@ -122,6 +122,50 @@ class Updater:
         return True
 
 
+def say(text):
+    print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
+
+
+def verdict(heard, others, held):
+    """Which side is stuck, from one scan that looks at everything. heard: the gate was in it."""
+    if heard:
+        return "The gate IS advertising and this computer hears it. So the trouble is in connecting, not a silent gate."
+    if held:
+        return "THIS COMPUTER still holds a connection to the gate, and a connected gate does not advertise."
+    if others:
+        return (f"This computer hears {others} other Bluetooth devices but not the gate. That points to THE GATE: silent, "
+                "or holding a connection that is gone.")
+    return "This computer hears no Bluetooth device at all. That points to THIS COMPUTER."
+
+
+async def diagnose(address):
+    """After "No gate found". It only listens: nothing here may wake either side up."""
+    from bleak import BleakScanner
+    say("looking at everything in range for 15 s, to see which side is stuck")
+    held = None
+    try:
+        async with BleakScanner() as scan:
+            await asyncio.sleep(15)
+            seen = scan.discovered_devices_and_advertisement_data
+            try:                                          # macOS only, and not a public part of bleak
+                from CoreBluetooth import CBUUID
+                m = scan._backend._manager.central_manager
+                held = len(m.retrieveConnectedPeripheralsWithServices_([CBUUID.UUIDWithString_(SERVICE)])) > 0
+            except Exception:
+                pass
+    except Exception as e:
+        say(f"the scan itself failed ({type(e).__name__}: {e}). That points to THIS COMPUTER.")
+        return
+    gates = [(d, a) for d, a in seen.values() if d.address == address or SERVICE in [u.lower() for u in a.service_uuids]
+             or "EqualSplit" in (a.local_name or d.name or "")]
+    for d, a in gates:
+        say(f"  heard {a.local_name or d.name} at {a.rssi} dBm")
+    say(f"  other devices heard: {len(seen) - len(gates)}. Connection held by this computer: "
+        + {None: "cannot tell", True: "yes", False: "no"}[held])
+    say(verdict(bool(gates), len(seen) - len(gates), held))
+    say("DO NOT RESTART ANYTHING YET: docs/GATE-UPDATE-TEST.md, \"No gate found\".")
+
+
 class Bluetooth:
     def __init__(self, address=None):
         self.address, self.inbox, self.client = address, asyncio.Queue(), None
@@ -130,18 +174,21 @@ class Bluetooth:
         from bleak import BleakClient, BleakScanner
         end = time.time() + timeout
         while time.time() < end:
+            c, stage = None, "scanning"
             try:
                 d = await (BleakScanner.find_device_by_address(self.address, 8) if self.address else
                            BleakScanner.find_device_by_filter(lambda d, a: SERVICE in [u.lower() for u in a.service_uuids], 8))
                 if not d:
                     continue
+                stage = "heard it, but could not connect"
                 c = BleakClient(d)
-                await c.connect()
+                await asyncio.wait_for(c.connect(), 45)
+                stage = "connected, but it did not answer"
                 u = c.services.get_characteristic(UPDATE)
                 if not u:
                     await c.disconnect()
                     raise SystemExit("This gate has no update support: it needs gate-g2-b16 or later, by cable. If it has it, switch Bluetooth on this computer off and on.")
-                await c.start_notify(u, lambda _, d: self.inbox.put_nowait(bytes(d)))
+                await asyncio.wait_for(c.start_notify(u, lambda _, d: self.inbox.put_nowait(bytes(d))), 15)
                 self.client, self.address = c, d.address
                 for _ in range(20):                       # the size is agreed a moment after connecting
                     if u.max_write_without_response_size > 20:
@@ -153,8 +200,15 @@ class Bluetooth:
             except (OSError, asyncio.TimeoutError, Exception) as e:  # noqa: B014 - each platform has its own
                 if isinstance(e, SystemExit):
                     raise
-                print(f"  trying again ({type(e).__name__})")
+                say(f"  trying again: {stage} ({type(e).__name__})")
+                if c:                                     # a connection left open keeps the gate from advertising
+                    try:
+                        await asyncio.wait_for(c.disconnect(), 5)
+                    except (Exception, asyncio.TimeoutError):
+                        say("  and the connection would not close")
                 await asyncio.sleep(1)
+        say("no gate found")
+        await diagnose(self.address)
         raise SystemExit("No gate found. Is it on, near, and not connected to a phone?")
 
     async def write(self, frame, reply):
@@ -185,7 +239,7 @@ async def one(f, a, n):
     a.address = link.address
     u = Updater(link)
     before = await u.info()
-    print(f"{n}: {before}")
+    say(f"{n}: {before}")
     t0 = time.time()
     done = False
     stop = len(f.image) * a.stop_at // 100 if a.stop_at is not None else None
@@ -198,12 +252,12 @@ async def one(f, a, n):
             stop = None
             await link.close(); await asyncio.sleep(20)
         except (ConnectionError, OSError, asyncio.TimeoutError) as e:
-            print(f"\n  link lost ({e}): connecting again")
+            print(); say(f"  link lost ({e}): connecting again")
             await link.close()
         link = await Bluetooth(a.address).open(); u = Updater(link)
     if not done:
         raise SystemExit("gave up")
-    print(f"\n  sent in {time.time() - t0:.0f} s. It restarts, and is on trial for 30 s")
+    print(); say(f"  sent in {time.time() - t0:.0f} s. It restarts, and is on trial for 30 s")
     await link.close()
     await asyncio.sleep(6)
     end = time.time() + 130
@@ -212,7 +266,7 @@ async def one(f, a, n):
         try:
             s = await Updater(link).info()
             if s.state == 0:
-                print(f"  {s}")
+                say(f"  {s}")
                 await link.close()
                 return s.result == 1 and bool(s.flags & 2) != bool(before.flags & 2)
         except (ConnectionError, OSError, asyncio.TimeoutError):
