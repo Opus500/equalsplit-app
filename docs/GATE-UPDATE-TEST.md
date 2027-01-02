@@ -61,6 +61,9 @@ Switch the gate off at each moment, then on. Every time it must start, run norma
 - [ ] As soon as the display says RESTARTING
 - [ ] While it says CHECKING. It goes back to the version before, which is right: that one was never accepted
 
+"No battery reading" just after a restart is b16, not a fault in the battery: it knows its battery only 4 s after it
+starts, and refuses until then. The tool waits and asks again. Never answer it with `--charged`. To be fixed in b17.
+
 ## 4. Link lost
 - [ ] `update C:\dev\b16.eqfw --stop-at 50`. It drops the link, waits 20 s, and carries on from there, not from 0%.
 - [ ] Walk the gate out of range at about 30%, wait a minute, and come back. It carries on.

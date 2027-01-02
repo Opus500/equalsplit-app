@@ -35,7 +35,8 @@ class Status:
             self.name = bytes(d[15:47]).split(b"\0")[0].decode("latin1")
 
     def __str__(self):
-        s = STATES[self.state] + (f", {WHY[self.why]}" if self.why else "")
+        # An idle gate repeats its last answer until it restarts: old news, not how it is now.
+        s = STATES[self.state] + (f", {'its last answer was: ' if self.state == 0 else ''}{WHY[self.why]}" if self.why else "")
         if self.whole:
             s = f"{self.name} (version {self.fw}), half {2 if self.flags & 2 else 1}: {s}. Last update: {RESULTS[self.result]}"
             if self.result == 2:
@@ -212,15 +213,19 @@ class Bluetooth:
         raise SystemExit("No gate found. Is it on, near, and not connected to a phone?")
 
     async def write(self, frame, reply):
+        from bleak.exc import BleakError
         if not self.client or not self.client.is_connected:
             raise ConnectionError("link lost")
-        await self.client.write_gatt_char(UPDATE, frame, response=reply)
+        try:
+            await self.client.write_gatt_char(UPDATE, frame, response=reply)
+        except BleakError as e:                           # the gate went away during the write
+            raise ConnectionError(str(e)) from e
 
     async def close(self):
         if self.client:
             try:
-                await self.client.disconnect()
-            except Exception:
+                await asyncio.wait_for(self.client.disconnect(), 5)
+            except (Exception, asyncio.TimeoutError):
                 pass
 
 
@@ -234,18 +239,37 @@ def bar(t0):
     return p
 
 
+async def hello(a):
+    """Connected, and it has answered."""
+    for attempt in range(3):
+        link = await Bluetooth(a.address).open()
+        a.address = link.address
+        try:
+            u = Updater(link)
+            return link, u, await u.info()
+        except (ConnectionError, OSError, asyncio.TimeoutError) as e:
+            say(f"  link lost ({e}): connecting again")
+            await link.close()
+    raise SystemExit("gave up: it connects but does not answer")
+
+
 async def one(f, a, n):
-    link = await Bluetooth(a.address).open()
-    a.address = link.address
-    u = Updater(link)
-    before = await u.info()
+    link, u, before = await hello(a)
     say(f"{n}: {before}")
     t0 = time.time()
     done = False
     stop = len(f.image) * a.stop_at // 100 if a.stop_at is not None else None
     for attempt in range(6):
         try:
-            done = await u.send(f, a.charged, stop, bar(t0))
+            try:
+                done = await u.send(f, a.charged, stop, bar(t0))
+            except Refused as e:
+                if str(e) != WHY[3]:
+                    raise
+                # b16 knows its battery only 4 s after it starts. A gate that never knows is still refused.
+                say("  no battery reading yet: it may have just started. Asking once more in 6 s")
+                await asyncio.sleep(6)
+                done = await u.send(f, a.charged, stop, bar(t0))
             if done:
                 break
             print("\n  dropping the link here, for 20 s")
@@ -298,9 +322,8 @@ async def main():
                 good += 1
             print(f"PASS: {good} of {a.times} updates")
             return 0
-        link = await Bluetooth(a.address).open()
-        u = Updater(link)
-        print(await (u.ask(b"\x05") if a.what == "back" else u.info()))
+        link, u, s = await hello(a)
+        print(await u.ask(b"\x05") if a.what == "back" else s)
         await link.close()
         return 0
     except Refused as e:
