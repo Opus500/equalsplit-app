@@ -96,6 +96,8 @@ class Updater:
         if s.state != 1 or s.why:
             raise Refused(WHY[s.why])
         at = got = s.at
+        if at:
+            say(f"  the gate kept what it had: carrying on from {at * 100 // len(f.image)}%")
         size, block = len(f.image), self.link.block - 5
         while got < size:
             while at < size and at - got + block <= WINDOW:
@@ -324,6 +326,7 @@ async def main():
             return 0
         link, u, s = await hello(a)
         print(await u.ask(b"\x05") if a.what == "back" else s)
+        print(f"address: {a.address}   (with two gates on, add: --address {a.address})")
         await link.close()
         return 0
     except Refused as e:

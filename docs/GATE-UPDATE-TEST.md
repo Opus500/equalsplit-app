@@ -72,7 +72,8 @@ starts, and refuses until then. The tool waits and asks again. Never answer it w
       it counts as hearing from the phone, and the 2 minutes start again.
 
 ## 5. It must not time while updating
-Switch the other gate on, same set.
+With the other gate still off, run `info` and keep the address it prints. Then switch the other gate on, same set, and
+add `--address` with it to every command: without it the tool takes whichever gate it hears first.
 - [ ] During an update, press B1 on the **other** gate. It stays on STARTING, "Other sensor is slow".
 - [ ] During an update, B1 and B2 on the updating gate start nothing.
 - [ ] Arm a run with B1, then start an update. Refused: "a run is armed or going".
