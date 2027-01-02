@@ -288,7 +288,7 @@ async def one(f, a, n):
     await asyncio.sleep(6)
     end = time.time() + 130
     while time.time() < end:
-        link = await Bluetooth(a.address).open(60)
+        link = await Bluetooth(a.address).open(max(20, end - time.time()))   # one that hangs is silent for 90 s
         try:
             s = await Updater(link).info()
             if s.state == 0:
