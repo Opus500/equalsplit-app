@@ -66,8 +66,10 @@ starts, and refuses until then. The tool waits and asks again. Never answer it w
 
 ## 4. Link lost
 - [ ] `update C:\dev\b16.eqfw --stop-at 50`. It drops the link, waits 20 s, and carries on from there, not from 0%.
-- [ ] Walk the gate out of range at about 30%, wait a minute, and come back. It carries on.
-- [ ] Close the tool at about 30%. After 2 minutes the gate is back to normal by itself.
+- [ ] Walk the gate out of range during an update. When the tool says "link lost", count to 20 and come back. It carries
+      on, not from 0%. The tool looks for 40 s: if it gives up, run the same command within 2 minutes of the loss.
+- [ ] Close the tool at about 30%. After 2 minutes the gate is back to normal by itself. Do not run `info` before that:
+      it counts as hearing from the phone, and the 2 minutes start again.
 
 ## 5. It must not time while updating
 Switch the other gate on, same set.
